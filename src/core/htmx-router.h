@@ -12,6 +12,8 @@
 #include "htmx-enums.h"
 #include "htmx-request.h"
 #include "htmx-response.h"
+#include "htmx-context.h"
+#include "htmx-middleware.h"
 #include "../htmx-types.h"
 
 G_BEGIN_DECLS
@@ -44,6 +46,29 @@ htmx_router_add_route(
 	HtmxRouter       *self,
 	HtmxMethod        method,
 	const gchar      *pattern,
+	HtmxRouteCallback callback,
+	gpointer          user_data
+);
+
+/**
+ * htmx_router_add_route_full:
+ * @self: an #HtmxRouter
+ * @method: HTTP method
+ * @pattern: URL pattern (supports :param for path parameters)
+ * @middleware: (nullable) (transfer none): middleware for this route alone
+ * @callback: (scope forever) (closure user_data): callback function
+ * @user_data: (nullable): user data for callback
+ *
+ * Adds a route wrapped in its own middleware, which runs inside the
+ * server's on the same #HtmxContext once the route has matched, with
+ * @callback as its terminal step.
+ */
+void
+htmx_router_add_route_full(
+	HtmxRouter       *self,
+	HtmxMethod        method,
+	const gchar      *pattern,
+	HtmxMiddleware   *middleware,
 	HtmxRouteCallback callback,
 	gpointer          user_data
 );
@@ -146,6 +171,20 @@ htmx_router_serve_static(
 	HtmxRouter  *self,
 	const gchar *url_prefix,
 	const gchar *directory
+);
+
+/**
+ * htmx_router_dispatch:
+ * @self: an #HtmxRouter
+ * @context: the request context
+ *
+ * Matches the request in @context and sets its parameters and
+ * response there, through the matched route's own middleware.
+ */
+void
+htmx_router_dispatch(
+	HtmxRouter  *self,
+	HtmxContext *context
 );
 
 /**

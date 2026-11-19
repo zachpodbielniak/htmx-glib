@@ -18,6 +18,7 @@ typedef struct {
 	gint              param_count;
 	HtmxRouteCallback callback;
 	gpointer          user_data;
+	HtmxMiddleware   *middleware; /* nullable: wraps this route alone */
 } Route;
 
 typedef struct {
@@ -44,6 +45,7 @@ route_free(Route *route)
 	g_free(route->pattern);
 	g_regex_unref(route->regex);
 	g_strfreev(route->param_names);
+	g_clear_object(&route->middleware);
 	g_slice_free(Route, route);
 }
 
@@ -175,6 +177,19 @@ htmx_router_add_route(
 	HtmxRouteCallback callback,
 	gpointer          user_data
 ){
+	htmx_router_add_route_full(self, method, pattern, NULL,
+	                           callback, user_data);
+}
+
+void
+htmx_router_add_route_full(
+	HtmxRouter       *self,
+	HtmxMethod        method,
+	const gchar      *pattern,
+	HtmxMiddleware   *middleware,
+	HtmxRouteCallback callback,
+	gpointer          user_data
+){
 	Route *route;
 
 	g_return_if_fail(HTMX_IS_ROUTER(self));
@@ -189,9 +204,13 @@ htmx_router_add_route(
 	 * htmx_router_match(), so the caller hears about it.
 	 */
 	g_return_if_fail(method != HTMX_METHOD_UNKNOWN);
+	g_return_if_fail(middleware == NULL || HTMX_IS_MIDDLEWARE(middleware));
 
 	route = route_new(method, pattern, callback, user_data);
 	if (route != NULL) {
+		if (middleware != NULL) {
+			route->middleware = g_object_ref(middleware);
+		}
 		self->routes = g_list_append(self->routes, route);
 	}
 }
@@ -395,24 +414,50 @@ try_serve_static(HtmxRouter *self, const gchar *path)
 	return NULL;
 }
 
-HtmxResponse *
-htmx_router_match(
-	HtmxRouter  *self,
-	HtmxRequest *request,
-	GHashTable **params
+/*
+ * The terminal step of a route's own middleware: the route itself.
+ */
+static void
+route_terminal(
+	HtmxContext        *context,
+	HtmxMiddlewareNext  next,
+	gpointer            next_data,
+	gpointer            user_data
 ){
-	HtmxMethod method;
-	const gchar *path;
-	GList *l;
+	Route *route = (Route *)user_data;
 	HtmxResponse *response;
 
-	g_return_val_if_fail(HTMX_IS_ROUTER(self), NULL);
-	g_return_val_if_fail(HTMX_IS_REQUEST(request), NULL);
+	(void)next;
+	(void)next_data;
 
+	response = route->callback(htmx_context_get_request(context),
+	                           htmx_context_get_params(context),
+	                           route->user_data);
+	if (response != NULL) {
+		htmx_context_set_response(context, response);
+	}
+}
+
+void
+htmx_router_dispatch(
+	HtmxRouter  *self,
+	HtmxContext *context
+){
+	HtmxRequest *request;
+	HtmxMethod method;
+	const gchar *path;
+	GHashTable *params;
+	HtmxResponse *response;
+	GList *l;
+
+	g_return_if_fail(HTMX_IS_ROUTER(self));
+	g_return_if_fail(HTMX_IS_CONTEXT(context));
+
+	request = htmx_context_get_request(context);
 	method = htmx_request_get_method(request);
 	path = htmx_request_get_path(request);
 
-	*params = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, g_free);
+	params = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, g_free);
 
 	/* Try dynamic routes first */
 	for (l = self->routes; l != NULL; l = l->next) {
@@ -430,13 +475,21 @@ htmx_router_match(
 			for (i = 0; i < route->param_count; i++) {
 				gchar *value = g_match_info_fetch(match_info, i + 1);
 				if (value != NULL) {
-					g_hash_table_insert(*params, g_strdup(route->param_names[i]), value);
+					g_hash_table_insert(params, g_strdup(route->param_names[i]), value);
 				}
 			}
 
 			g_match_info_free(match_info);
+			htmx_context_set_params(context, params);
 
-			return route->callback(request, *params, route->user_data);
+			/* The server's context: what its middleware stored is here. */
+			if (route->middleware != NULL) {
+				htmx_middleware_run(route->middleware, context,
+				                    route_terminal, route);
+			} else {
+				route_terminal(context, NULL, NULL, route);
+			}
+			return;
 		}
 
 		g_match_info_free(match_info);
@@ -450,13 +503,39 @@ htmx_router_match(
 	if (route_method_matches(HTMX_METHOD_GET, method)) {
 		response = try_serve_static(self, path);
 		if (response != NULL) {
-			return response;
+			htmx_context_set_params(context, params);
+			htmx_context_set_response(context, response);
+			return;
 		}
 	}
 
 	/* No match found */
-	g_hash_table_unref(*params);
-	*params = NULL;
+	g_hash_table_unref(params);
+}
 
-	return NULL;
+/*
+ * Through htmx_router_dispatch(), so a route's middleware -- a guard --
+ * holds here too and not only behind the server.
+ */
+HtmxResponse *
+htmx_router_match(
+	HtmxRouter  *self,
+	HtmxRequest *request,
+	GHashTable **params
+){
+	g_autoptr(HtmxContext) context = NULL;
+	HtmxResponse *response;
+	GHashTable *matched;
+
+	g_return_val_if_fail(HTMX_IS_ROUTER(self), NULL);
+	g_return_val_if_fail(HTMX_IS_REQUEST(request), NULL);
+
+	context = htmx_context_new(request);
+	htmx_router_dispatch(self, context);
+
+	response = htmx_context_get_response(context);
+	matched = htmx_context_get_params(context);
+	*params = (matched != NULL) ? g_hash_table_ref(matched) : NULL;
+
+	return (response != NULL) ? g_object_ref(response) : NULL;
 }
