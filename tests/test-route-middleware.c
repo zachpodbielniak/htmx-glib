@@ -4,8 +4,8 @@
  * Copyright (C) 2026 Zach Podbielniak
  * SPDX-License-Identifier: AGPL-3.0-or-later
  *
- * htmx_server_use() wraps every request; a concern of one route --
- * "signed in" -- had nowhere to go but inside the handler.
+ * htmx_server_use() wraps every request; a concern of one route had
+ * nowhere to go but inside its handler.
  */
 
 #include <htmx-glib.h>
@@ -72,12 +72,12 @@ test_wraps_its_route_on_the_outer_context(void)
 
 		request = htmx_request_new_for_path(HTMX_METHOD_GET, paths[i]);
 		context = htmx_context_new(request);
-		htmx_context_set_data(context, "outer", g_strdup("session"), g_free);
+		htmx_context_set_data(context, "outer", g_strdup("outer-value"), g_free);
 		htmx_router_dispatch(router, context);
 		g_assert_nonnull(htmx_context_get_response(context));
 	}
 
-	g_assert_cmpstr(trace->str, ==, "in(session) handler(3) out handler(4) ");
+	g_assert_cmpstr(trace->str, ==, "in(outer-value) handler(3) out handler(4) ");
 }
 
 /* htmx_router_match() applies it too, or a guard is one call from gone. */

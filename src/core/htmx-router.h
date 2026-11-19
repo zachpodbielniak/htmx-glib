@@ -62,6 +62,11 @@ htmx_router_add_route(
  * Adds a route wrapped in its own middleware, which runs inside the
  * server's on the same #HtmxContext once the route has matched, with
  * @callback as its terminal step.
+ *
+ *   g_autoptr(HtmxMiddleware) chain = htmx_middleware_new();
+ *   htmx_middleware_use(chain, my_middleware, NULL, NULL);
+ *   htmx_router_add_route_full(router, HTMX_METHOD_GET, "/items/:id",
+ *                              chain, handle_item, NULL);
  */
 void
 htmx_router_add_route_full(
