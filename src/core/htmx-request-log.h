@@ -14,29 +14,42 @@
 
 G_BEGIN_DECLS
 
+typedef struct _HtmxRequestLog HtmxRequestLog;
+
 /**
- * HTMX_REQUEST_LOG_DOMAIN:
+ * htmx_request_log_new:
+ * @log_domain: (nullable): the g_log() domain of each line
+ * @log_level: one non-fatal level, e.g. %G_LOG_LEVEL_INFO
  *
- * The log domain of htmx_request_log_middleware()'s lines.
+ * Returns: (transfer full): a request log for htmx_request_log_middleware()
  */
-#define HTMX_REQUEST_LOG_DOMAIN "htmx-request"
+HtmxRequestLog *
+htmx_request_log_new(
+	const gchar    *log_domain,
+	GLogLevelFlags  log_level
+);
+
+/**
+ * htmx_request_log_free:
+ * @self: (nullable): an #HtmxRequestLog
+ */
+void
+htmx_request_log_free(HtmxRequestLog *self);
 
 /**
  * htmx_request_log_middleware:
  * @context: the request context
  * @next: (scope call) (closure next_data): continuation function
  * @next_data: continuation data
- * @user_data: unused
+ * @user_data: an #HtmxRequestLog
  *
- * Logs "METHOD /path STATUS 1.234 ms" through g_log() at
- * %G_LOG_LEVEL_INFO in %HTMX_REQUEST_LOG_DOMAIN, so it is silent unless
- * `G_MESSAGES_DEBUG` names the domain.  A deferred answer is logged
- * when it is completed; no response at all is logged as the 404 the
- * server answers.
+ * Logs "METHOD /path STATUS 1.234 ms" through g_log() in the log's
+ * domain and level.  A deferred answer is logged when it is completed;
+ * no response at all is logged as the 404 the server answers.
  *
- * Register with: htmx_server_use(server, htmx_request_log_middleware,
- *                                NULL, NULL)
- * or put it in one route's middleware.
+ *   htmx_server_use(server, htmx_request_log_middleware,
+ *                   htmx_request_log_new("my-app", G_LOG_LEVEL_INFO),
+ *                   (GDestroyNotify)htmx_request_log_free);
  */
 void
 htmx_request_log_middleware(
@@ -45,6 +58,8 @@ htmx_request_log_middleware(
 	gpointer            next_data,
 	gpointer            user_data
 );
+
+G_DEFINE_AUTOPTR_CLEANUP_FUNC(HtmxRequestLog, htmx_request_log_free)
 
 G_END_DECLS
 

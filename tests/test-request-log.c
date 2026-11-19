@@ -4,9 +4,10 @@
  * Copyright (C) 2026 Zach Podbielniak
  * SPDX-License-Identifier: AGPL-3.0-or-later
  *
- * A pending g_test_expect_message() fails on any other line at INFO, so
- * each test also proves nothing else was logged first -- for a deferred
- * answer, not the placeholder's status before the answer exists.
+ * A pending g_test_expect_message() fails on any other line, so each
+ * test also proves nothing else was logged first -- for a deferred
+ * answer, not the placeholder's status before the answer exists.  The
+ * two tests use different domains and levels: both are the caller's.
  */
 
 #include <htmx-glib.h>
@@ -22,13 +23,16 @@ answer(HtmxContext *context, HtmxMiddlewareNext next, gpointer next_data,
 }
 
 static void
-run(const gchar *path, HtmxResponse *response)
+run(const gchar *domain, GLogLevelFlags level, const gchar *path,
+    HtmxResponse *response)
 {
 	g_autoptr(HtmxMiddleware) mw = htmx_middleware_new();
 	g_autoptr(HtmxRequest) request = htmx_request_new_for_path(HTMX_METHOD_POST, path);
 	g_autoptr(HtmxContext) context = htmx_context_new(request);
 
-	htmx_middleware_use(mw, htmx_request_log_middleware, NULL, NULL);
+	htmx_middleware_use(mw, htmx_request_log_middleware,
+	                    htmx_request_log_new(domain, level),
+	                    (GDestroyNotify)htmx_request_log_free);
 	htmx_middleware_run(mw, context, answer, response);
 }
 
@@ -38,9 +42,9 @@ test_logs_method_path_status_duration(void)
 	g_autoptr(HtmxResponse) response = htmx_response_new_with_content("ok");
 
 	htmx_response_set_status(response, 201);
-	g_test_expect_message(HTMX_REQUEST_LOG_DOMAIN, G_LOG_LEVEL_INFO,
+	g_test_expect_message("app-one", G_LOG_LEVEL_INFO,
 	                      "POST /things 201 *.* ms");
-	run("/things", response);
+	run("app-one", G_LOG_LEVEL_INFO, "/things", response);
 	g_test_assert_expected_messages();
 }
 
@@ -51,9 +55,9 @@ test_a_deferred_answer_is_logged_when_it_arrives(void)
 	g_autoptr(HtmxResponse) late = htmx_response_new_with_content("late");
 
 	htmx_response_set_status(late, 202);
-	g_test_expect_message(HTMX_REQUEST_LOG_DOMAIN, G_LOG_LEVEL_INFO,
+	g_test_expect_message("app-two", G_LOG_LEVEL_MESSAGE,
 	                      "POST /later 202 *");
-	run("/later", deferred);
+	run("app-two", G_LOG_LEVEL_MESSAGE, "/later", deferred);
 	htmx_response_complete(deferred, late);
 	g_test_assert_expected_messages();
 }
