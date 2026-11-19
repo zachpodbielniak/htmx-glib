@@ -3,13 +3,6 @@
  *
  * Copyright (C) 2026 Zach Podbielniak
  * SPDX-License-Identifier: AGPL-3.0-or-later
- *
- * A yes-or-no about the request ("signed in") as a middleware, so the
- * rule is one wrapper instead of the first lines of every handler.
- *
- *   htmx_server_use(server, htmx_require_middleware,
- *                   htmx_require_new(signed_in, NULL, NULL, "/signin"),
- *                   (GDestroyNotify)htmx_require_free);
  */
 
 #ifndef HTMX_REQUIRE_H
@@ -38,7 +31,9 @@ typedef struct _HtmxRequire HtmxRequire;
  * @func: (scope notified) (closure user_data) (destroy destroy): the predicate
  * @user_data: (nullable): data for @func
  * @destroy: (nullable): frees @user_data
- * @redirect_to: (nullable): where to send a refused request, or %NULL for 401
+ * @status: the status of a refusal, e.g. 401 or 403; with @redirect_to,
+ *   a redirect status, e.g. 303
+ * @redirect_to: (nullable): where to send a refused request
  *
  * Returns: (transfer full): a guard for htmx_require_middleware()
  */
@@ -47,13 +42,10 @@ htmx_require_new(
 	HtmxRequireFunc  func,
 	gpointer         user_data,
 	GDestroyNotify   destroy,
+	guint            status,
 	const gchar     *redirect_to
 );
 
-/**
- * htmx_require_free:
- * @self: (nullable): an #HtmxRequire
- */
 void
 htmx_require_free(HtmxRequire *self);
 
@@ -65,9 +57,14 @@ htmx_require_free(HtmxRequire *self);
  * @user_data: an #HtmxRequire
  *
  * Calls next() when the predicate says yes.  Otherwise answers without
- * it: 401 with no redirect; with one, 303 and `Location`, or for an
- * htmx request 200 and `HX-Redirect` -- an XMLHttpRequest follows a 303
- * itself and would swap the sign-in page into the target.
+ * it, with the guard's status and an empty body.  With a redirect it
+ * adds `Location`, except for an htmx request, which gets 200 and
+ * `HX-Redirect` instead -- an XMLHttpRequest follows a redirect itself
+ * and would swap the target page into the element.
+ *
+ *   htmx_server_use(server, htmx_require_middleware,
+ *                   htmx_require_new(my_predicate, NULL, NULL, 403, NULL),
+ *                   (GDestroyNotify)htmx_require_free);
  */
 void
 htmx_require_middleware(
