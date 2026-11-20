@@ -37,24 +37,10 @@ router_dispatch(
 	gpointer            next_data,
 	gpointer            user_data
 ){
-	HtmxRouter *router = HTMX_ROUTER(user_data);
-	HtmxRequest *request;
-	HtmxResponse *response;
-	GHashTable *params = NULL;
-
 	(void)next;
 	(void)next_data;
 
-	request = htmx_context_get_request(context);
-	response = htmx_router_match(router, request, &params);
-
-	if (params != NULL) {
-		htmx_context_set_params(context, params);
-	}
-
-	if (response != NULL) {
-		htmx_context_set_response(context, response);
-	}
+	htmx_router_dispatch(HTMX_ROUTER(user_data), context);
 }
 
 /*
