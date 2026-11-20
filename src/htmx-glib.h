@@ -57,6 +57,7 @@ G_BEGIN_DECLS
 #include "core/htmx-validation-group.h"
 #include "core/htmx-metrics.h"
 #include "core/htmx-request-log.h"
+#include "core/htmx-require.h"
 #include "core/htmx-router.h"
 #include "core/htmx-server.h"
 
