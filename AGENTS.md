@@ -406,6 +406,43 @@ The substitution happens **before** the `%XX` unescaping, so a genuine plus
 sent as `%2B` still decodes to `+`.  The other order cannot tell the two
 apart, because by then they are both `+`.
 
+## One route's middleware, a log line, and a guard
+
+`htmx_server_use()` wraps every request.  A concern that belongs to one
+route goes on that route: `htmx_router_add_route_full()` takes an
+`HtmxMiddleware` (reference taken; `NULL` is the old `add_route()`).  It
+runs inside the server's middleware, on that same `HtmxContext`, after
+the route has matched, and the route callback is its terminal step --
+so what the outer middleware stored is visible here.  Setting a response
+and not calling `next()` answers for the route; the callback does not
+run.  The verb helpers are unchanged.
+
+`htmx_router_dispatch()` is the router's half of the server's terminal
+step.  `htmx_router_match()` goes through it on a context of its own and
+returns new references to the params and the response, so a guard holds
+in a direct `match()` too.  No match leaves the out-param `NULL`.
+
+`htmx_request_log_middleware()` writes `METHOD /path STATUS 1.234 ms`
+through `g_log()` in the domain and at the level given to
+`htmx_request_log_new()` (one non-fatal level; the domain may be
+`NULL`).  A deferred answer is logged when it is completed, with the
+answer's status, not the placeholder's.  No response at all is the 404
+the server answers.  A placeholder finalized without
+`htmx_response_complete()` is the 500 in that response's finalizer; the
+log's completion hook is destroyed with it and does not run, so that
+500 is not a line.
+
+`htmx_require_middleware()` calls `next()` when its `HtmxRequireFunc`
+returns true.  Otherwise it answers with the status passed to
+`htmx_require_new()` and an empty body, and does not call `next()`.  A
+redirect (a target, and a 3xx status) sets `Location`.  An htmx request
+gets 200 and `HX-Redirect` instead: an XMLHttpRequest follows a 3xx
+itself and would swap the target page into the element.
+`htmx_response_redirect()` is that header, not an HTTP redirect.
+
+Both functions are ordinary `HtmxMiddlewareFunc`s.  On the server, or on
+one route.
+
 ## Testing a route without a server
 
 `htmx_request_new_for_path()` builds a request with no `SoupServerMessage`
@@ -413,7 +450,9 @@ behind it, so `htmx_router_match()` can be exercised directly.  Use it for
 the cases a real client cannot send -- libsoup normalises and rejects a
 lot before a handler ever runs, and those are the cases worth testing
 hardest.  `htmx_request_get_message()` is `NULL` on such a request, so it
-cannot be used with anything that streams.
+cannot be used with anything that streams.  `match()` does run the
+route's own middleware; a guard that only existed behind the server
+would pass every one of these tests.
 
 ## Building
 

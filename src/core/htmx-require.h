@@ -17,7 +17,7 @@ G_BEGIN_DECLS
 /**
  * HtmxRequireFunc:
  * @context: the request context
- * @user_data: (closure): data given to htmx_require_new()
+ * @user_data: data given to htmx_require_new()
  *
  * Returns: %TRUE to let the request through
  */
@@ -46,6 +46,12 @@ htmx_require_new(
 	const gchar     *redirect_to
 );
 
+/**
+ * htmx_require_free:
+ * @self: (nullable): an #HtmxRequire
+ *
+ * Frees a guard and calls the destroy notify given to htmx_require_new().
+ */
 void
 htmx_require_free(HtmxRequire *self);
 

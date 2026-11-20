@@ -200,6 +200,11 @@ htmx_router_dispatch(
  *
  * Matches a request and returns the response.
  *
+ * The matched route's middleware runs on a context built for this
+ * call, so a guard passed to htmx_router_add_route_full() holds here
+ * the same way it holds behind the server.  No match leaves @params
+ * %NULL.
+ *
  * Returns: (transfer full) (nullable): the response, or %NULL if no match
  */
 HtmxResponse *
