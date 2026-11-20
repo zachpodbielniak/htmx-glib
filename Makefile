@@ -59,6 +59,7 @@ CORE_SOURCES = \
 	$(COREDIR)/htmx-compression.c \
 	$(COREDIR)/htmx-validation-group.c \
 	$(COREDIR)/htmx-metrics.c \
+	$(COREDIR)/htmx-request-log.c \
 	$(COREDIR)/htmx-router.c \
 	$(COREDIR)/htmx-server.c
 
@@ -127,6 +128,7 @@ CORE_HEADERS = \
 	$(COREDIR)/htmx-i18n.h \
 	$(COREDIR)/htmx-template-engine.h \
 	$(COREDIR)/htmx-handler.h \
+	$(COREDIR)/htmx-request-log.h \
 	$(COREDIR)/htmx-router.h \
 	$(COREDIR)/htmx-server.h
 
