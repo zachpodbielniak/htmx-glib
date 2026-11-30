@@ -23,6 +23,14 @@ G_BEGIN_DECLS
 G_DECLARE_FINAL_TYPE(HtmxRequest, htmx_request, HTMX, REQUEST, GObject)
 
 /**
+ * HTMX_REQUEST_MAX_FIELDS:
+ *
+ * The most fields that are read from one query string or one urlencoded
+ * body, and the most parts that are read from one multipart body.
+ */
+#define HTMX_REQUEST_MAX_FIELDS (10240)
+
+/**
  * htmx_request_new_from_message:
  * @message: a #SoupServerMessage
  *
@@ -254,6 +262,24 @@ htmx_request_get_json(
  */
 const gchar *
 htmx_request_get_content_type(HtmxRequest *self);
+
+/**
+ * htmx_request_has_too_many_fields:
+ * @self: an #HtmxRequest
+ *
+ * Whether the query string or the urlencoded body had more than
+ * %HTMX_REQUEST_MAX_FIELDS fields.  Whichever did was not read, and its
+ * table is empty.  #HtmxServer answers such a request 413 before any
+ * middleware runs, so only code that builds its own #HtmxRequest has to
+ * ask.
+ *
+ * A multipart body is not read until
+ * htmx_uploaded_file_parse_multipart(), which reports its own error.
+ *
+ * Returns: %TRUE if fields were refused
+ */
+gboolean
+htmx_request_has_too_many_fields(HtmxRequest *self);
 
 G_END_DECLS
 

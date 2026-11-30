@@ -8,6 +8,7 @@
 #include "htmx-request.h"
 #include "htmx-error.h"
 #include "htmx-secret.h"
+#include "htmx-str-hash-private.h"
 #include <json-glib/json-glib.h>
 #include <string.h>
 
@@ -24,6 +25,7 @@ struct _HtmxRequest {
 	GBytes             *body_bytes;    /* Request body, wiped when freed */
 	GHashTable         *form_data;     /* Parsed form data */
 	gchar              *content_type;  /* Content-Type header */
+	gboolean            too_many_fields; /* A reader refused its input */
 };
 
 G_DEFINE_FINAL_TYPE(HtmxRequest, htmx_request, G_TYPE_OBJECT)
@@ -39,26 +41,46 @@ G_DEFINE_FINAL_TYPE(HtmxRequest, htmx_request, G_TYPE_OBJECT)
  * encoding in the query -- came back with literal '+' characters where
  * the spaces were, while the same form submitted as a POST came back
  * correct.  Two spellings of one rule, and only one of them had it.
+ *
+ * More than HTMX_REQUEST_MAX_FIELDS fields sets @too_many and leaves the
+ * table empty.  A prefix of the fields would be worse than none: a handler
+ * cannot tell it from a form that was submitted that way.
  */
 static GHashTable *
-parse_query_string(const gchar *query)
-{
+parse_query_string(
+	const gchar *query,
+	gboolean    *too_many
+){
 	GHashTable *params;
 	g_autofree gchar *decoded = NULL;
 	g_auto(GStrv) pairs = NULL;
+	const gchar *amp;
 	gchar *p;
 	gint i;
+	guint n_fields = 1;
 
 	/*
 	 * Freed through htmx_secret_free(): a POST body comes through here,
 	 * and a login form's password is one of its values.  The query string
 	 * shares the reader, and a token in a URL is no less a secret.
+	 *
+	 * Hashed with htmx_str_hash(): the names are the client's, and
+	 * g_str_hash() has no seed, so a body of names that all collide can
+	 * be written in advance and costs the square of its field count.
 	 */
-	params = g_hash_table_new_full(g_str_hash, g_str_equal,
+	params = g_hash_table_new_full(htmx_str_hash, g_str_equal,
 	                               htmx_secret_free, htmx_secret_free);
 
 	if (query == NULL || query[0] == '\0') {
 		return params;
+	}
+
+	/* Counted before anything is copied, so a refusal allocates nothing. */
+	for (amp = strchr(query, '&'); amp != NULL; amp = strchr(amp + 1, '&')) {
+		if (++n_fields > HTMX_REQUEST_MAX_FIELDS) {
+			*too_many = TRUE;
+			return params;
+		}
 	}
 
 	/*
@@ -205,6 +227,7 @@ htmx_request_init(HtmxRequest *self)
 	self->body_bytes = NULL;
 	self->form_data = NULL;
 	self->content_type = NULL;
+	self->too_many_fields = FALSE;
 }
 
 /*
@@ -231,7 +254,8 @@ htmx_request_new_for_path(HtmxMethod method, const gchar *path)
 		self->query = NULL;
 	}
 
-	self->query_params = parse_query_string(self->query);
+	self->query_params = parse_query_string(self->query,
+	                                        &self->too_many_fields);
 	self->htmx_headers = htmx_request_headers_new();
 
 	return self;
@@ -270,7 +294,8 @@ htmx_request_new_from_message(SoupServerMessage *message)
 	uri = soup_server_message_get_uri(message);
 	self->path = g_strdup(g_uri_get_path(uri));
 	self->query = g_strdup(g_uri_get_query(uri));
-	self->query_params = parse_query_string(self->query);
+	self->query_params = parse_query_string(self->query,
+	                                        &self->too_many_fields);
 
 	/* Parse HTMX headers */
 	self->htmx_headers = parse_htmx_headers(message);
@@ -317,12 +342,13 @@ htmx_request_new_from_message(SoupServerMessage *message)
 			 * which is how the query string came to be missing
 			 * that substitution.
 			 */
-			self->form_data = parse_query_string(self->body);
+			self->form_data = parse_query_string(self->body,
+			                                     &self->too_many_fields);
 		} else {
-			self->form_data = parse_query_string(NULL);
+			self->form_data = parse_query_string(NULL, &self->too_many_fields);
 		}
 	} else {
-		self->form_data = parse_query_string(NULL);
+		self->form_data = parse_query_string(NULL, &self->too_many_fields);
 	}
 
 	return self;
@@ -534,4 +560,15 @@ htmx_request_get_content_type(HtmxRequest *self)
 	g_return_val_if_fail(HTMX_IS_REQUEST(self), NULL);
 
 	return self->content_type;
+}
+
+/*
+ * Whether a reader refused its input for having too many fields
+ */
+gboolean
+htmx_request_has_too_many_fields(HtmxRequest *self)
+{
+	g_return_val_if_fail(HTMX_IS_REQUEST(self), FALSE);
+
+	return self->too_many_fields;
 }

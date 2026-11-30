@@ -39,6 +39,7 @@ CORE_SOURCES = \
 	$(COREDIR)/htmx-error.c \
 	$(COREDIR)/htmx-path.c \
 	$(COREDIR)/htmx-secret.c \
+	$(COREDIR)/htmx-str-hash.c \
 	$(COREDIR)/htmx-config.c \
 	$(COREDIR)/htmx-request.c \
 	$(COREDIR)/htmx-response.c \

@@ -6,6 +6,7 @@
  */
 
 #include "htmx-metrics.h"
+#include "htmx-str-hash-private.h"
 #include "htmx-request.h"
 #include "htmx-response.h"
 
@@ -77,7 +78,7 @@ htmx_metrics_init(HtmxMetrics *self)
 	self->total_requests = 0;
 	self->total_latency_us = 0;
 	self->status_counts = g_hash_table_new(g_direct_hash, g_direct_equal);
-	self->path_counts = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
+	self->path_counts = g_hash_table_new_full(htmx_str_hash, g_str_equal, g_free, NULL);
 	g_mutex_init(&self->lock);
 }
 

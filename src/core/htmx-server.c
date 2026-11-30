@@ -64,6 +64,21 @@ handle_request(
 	(void)query;
 
 	request = htmx_request_new_from_message(msg);
+
+	/*
+	 * Before the middleware: its form is empty because it was refused,
+	 * and nothing downstream should mistake that for an empty form.
+	 */
+	if (htmx_request_has_too_many_fields(request)) {
+		g_autoptr(HtmxResponse) too_large = htmx_response_new();
+
+		htmx_response_set_status(too_large, 413);
+		htmx_response_set_content(too_large, "Too many fields");
+		htmx_response_set_content_type(too_large, "text/plain");
+		htmx_response_apply(too_large, msg);
+		return;
+	}
+
 	context = htmx_context_new(request);
 
 	/* Run middleware pipeline with router dispatch as terminal handler */

@@ -406,6 +406,29 @@ The substitution happens **before** the `%XX` unescaping, so a genuine plus
 sent as `%2B` still decodes to `+`.  The other order cannot tell the two
 apart, because by then they are both `+`.
 
+## What a request may cost
+
+Parsing runs on the main loop, before any middleware, for anybody who can
+connect.  So its cost has to be bounded by the size of what was sent.
+
+- A hash table whose **keys come from a request** uses `htmx_str_hash()`
+  (`htmx-str-hash-private.h`) with `g_str_equal()`.  `g_str_hash()` is djb2
+  with no seed: names that all collide can be written in advance, and
+  inserting them costs the square of their number.  `htmx_str_hash()` is
+  SipHash-2-4 under a key drawn from the kernel once per process.  Lookups
+  by callers do not change.
+- A query string or a urlencoded body of more than
+  `HTMX_REQUEST_MAX_FIELDS` (10240) fields is not read at all; a prefix
+  would look like a form submitted that way.  `HtmxServer` answers 413
+  before the middleware, so the request log and the metrics do not see it.
+  Code that builds its own `HtmxRequest` asks
+  `htmx_request_has_too_many_fields()`.
+- `htmx_uploaded_file_parse_multipart()` refuses a boundary that is empty
+  or over 70 bytes (RFC 2046, 5.1.1) and a body of more than
+  `HTMX_REQUEST_MAX_FIELDS` parts, both as `HTMX_ERROR_INVALID_REQUEST`.
+  It searches with `memmem()`: the body is binary, and a nested loop costs
+  the two lengths multiplied.
+
 ## One route's middleware, a log line, and a guard
 
 `htmx_server_use()` wraps every request.  A concern that belongs to one

@@ -117,7 +117,12 @@ htmx_uploaded_file_save(const HtmxUploadedFile *self,
  *
  * Parses a multipart/form-data body into uploaded files and form fields.
  *
- * Returns: (transfer full) (element-type HtmxUploadedFile): array of files
+ * A boundary that is empty or longer than 70 bytes (RFC 2046, section
+ * 5.1.1), or a body of more than %HTMX_REQUEST_MAX_FIELDS parts, is
+ * %HTMX_ERROR_INVALID_REQUEST.  On any error @form_data is not set.
+ *
+ * Returns: (transfer full) (nullable) (element-type HtmxUploadedFile): array of
+ *   files, or %NULL on error
  */
 GPtrArray *
 htmx_uploaded_file_parse_multipart(const gchar  *content_type,

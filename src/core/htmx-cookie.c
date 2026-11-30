@@ -6,6 +6,7 @@
  */
 
 #include "htmx-cookie.h"
+#include "htmx-str-hash-private.h"
 #include <string.h>
 
 G_DEFINE_BOXED_TYPE(HtmxCookie, htmx_cookie,
@@ -161,7 +162,7 @@ htmx_cookie_parse_request(const gchar *cookie_header)
 	gchar **pairs;
 	gint i;
 
-	cookies = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, g_free);
+	cookies = g_hash_table_new_full(htmx_str_hash, g_str_equal, g_free, g_free);
 
 	if (cookie_header == NULL || *cookie_header == '\0') {
 		return cookies;

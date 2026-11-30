@@ -6,6 +6,7 @@
  */
 
 #include "htmx-rate-limiter.h"
+#include "htmx-str-hash-private.h"
 #include "htmx-request.h"
 #include "htmx-response.h"
 #include <libsoup/soup.h>
@@ -65,7 +66,7 @@ htmx_rate_limiter_class_init(HtmxRateLimiterClass *klass)
 static void
 htmx_rate_limiter_init(HtmxRateLimiter *self)
 {
-	self->buckets = g_hash_table_new_full(g_str_hash, g_str_equal,
+	self->buckets = g_hash_table_new_full(htmx_str_hash, g_str_equal,
 	                                     g_free, token_bucket_free);
 	self->max_tokens = 60;
 	self->refill_rate = 1.0;

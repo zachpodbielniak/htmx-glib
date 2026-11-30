@@ -6,6 +6,8 @@
  */
 
 #include <htmx-glib.h>
+/* Not installed; see assert_keyed_order(). */
+#include "core/htmx-str-hash-private.h"
 /* Temporary upload cleanup uses the GLib filesystem wrapper. */
 #include <glib/gstdio.h>
 #include <string.h>
@@ -405,6 +407,114 @@ test_multipart_body_ending_at_the_delimiter(void)
 	}
 }
 
+/*
+ * RFC 2046 says 1 to 70.  At 70 a boundary still works; past it, and at
+ * zero, the parse is refused before the body is searched.
+ */
+static void
+test_multipart_boundary_length(void)
+{
+	static const gsize lengths[] = { 0, 1, 70, 71, 60000 };
+	gsize i;
+
+	for (i = 0; i < G_N_ELEMENTS(lengths); i++) {
+		g_autofree gchar *boundary = g_strnfill(lengths[i], 'x');
+		g_autofree gchar *type = g_strdup_printf(
+			"multipart/form-data; boundary=\"%s\"", boundary);
+		gchar *text = g_strdup_printf(
+			"--%s\r\nContent-Disposition: form-data; name=\"a\"\r\n"
+			"\r\nv\r\n--%s--\r\n", boundary, boundary);
+		g_autoptr(GBytes) body = g_bytes_new_take(text, strlen(text));
+		g_autoptr(GHashTable) form_data = NULL;
+		g_autoptr(GPtrArray) files = NULL;
+		g_autoptr(GError) error = NULL;
+
+		files = htmx_uploaded_file_parse_multipart(type, body, &form_data,
+		                                           &error);
+
+		if (lengths[i] >= 1 && lengths[i] <= 70) {
+			g_assert_no_error(error);
+			g_assert_nonnull(files);
+			g_assert_cmpstr(g_hash_table_lookup(form_data, "a"), ==, "v");
+		} else {
+			g_assert_error(error, HTMX_ERROR, HTMX_ERROR_INVALID_REQUEST);
+			g_assert_null(files);
+			g_assert_null(form_data);
+		}
+	}
+}
+
+/*
+ * A GHashTable does not say which hash it uses, but its order does: two
+ * tables given the same names in the same order iterate alike only when
+ * they hash alike.  So this is what says @table uses htmx_str_hash().
+ */
+static void
+assert_keyed_order(
+	GHashTable *table,
+	guint       n_names
+){
+	g_autoptr(GHashTable) reference = g_hash_table_new_full(
+		htmx_str_hash, g_str_equal, g_free, g_free);
+	GHashTableIter left;
+	GHashTableIter right;
+	gpointer left_key;
+	gpointer right_key;
+	guint i;
+
+	for (i = 0; i < n_names; i++) {
+		g_hash_table_insert(reference, g_strdup_printf("f%u", i),
+		                    g_strdup("v"));
+	}
+
+	g_assert_cmpuint(g_hash_table_size(table), ==, n_names);
+
+	g_hash_table_iter_init(&left, table);
+	g_hash_table_iter_init(&right, reference);
+	while (g_hash_table_iter_next(&right, &right_key, NULL)) {
+		g_assert_true(g_hash_table_iter_next(&left, &left_key, NULL));
+		g_assert_cmpstr((const gchar *)left_key, ==,
+		                (const gchar *)right_key);
+	}
+}
+
+/* The limit itself is accepted, and one part past it is refused. */
+static void
+test_multipart_part_limit(void)
+{
+	guint extra;
+
+	for (extra = 0; extra < 2; extra++) {
+		GString *text = g_string_new(NULL);
+		g_autoptr(GBytes) body = NULL;
+		g_autoptr(GHashTable) form_data = NULL;
+		g_autoptr(GPtrArray) files = NULL;
+		g_autoptr(GError) error = NULL;
+		guint i;
+
+		for (i = 0; i < HTMX_REQUEST_MAX_FIELDS + extra; i++) {
+			g_string_append_printf(text,
+				"--B\r\nContent-Disposition: form-data; "
+				"name=\"f%u\"\r\n\r\nv\r\n", i);
+		}
+		g_string_append(text, "--B--\r\n");
+		body = g_string_free_to_bytes(text);
+
+		files = htmx_uploaded_file_parse_multipart(
+			"multipart/form-data; boundary=B", body, &form_data, &error);
+
+		if (extra == 0) {
+			g_assert_no_error(error);
+			g_assert_nonnull(files);
+			assert_keyed_order(form_data, HTMX_REQUEST_MAX_FIELDS);
+		} else {
+			g_assert_error(error, HTMX_ERROR, HTMX_ERROR_INVALID_REQUEST);
+			g_assert_null(files);
+			g_assert_null(form_data);
+		}
+	}
+}
+
 int
 main(int argc, char *argv[])
 {
@@ -424,6 +534,10 @@ main(int argc, char *argv[])
 	g_test_add_func("/upload/multipart/binary_payload", test_multipart_parse_binary_payload);
 	g_test_add_func("/upload/multipart/body_ends_at_delimiter",
 	                test_multipart_body_ending_at_the_delimiter);
+	g_test_add_func("/upload/multipart/boundary_length",
+	                test_multipart_boundary_length);
+	g_test_add_func("/upload/multipart/part_limit",
+	                test_multipart_part_limit);
 
 	return g_test_run();
 }

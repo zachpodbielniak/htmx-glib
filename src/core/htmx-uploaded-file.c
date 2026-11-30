@@ -5,10 +5,20 @@
  * SPDX-License-Identifier: AGPL-3.0-or-later
  */
 
+/* memmem(), which gnu89 does not declare by itself. */
+#ifndef _GNU_SOURCE
+# define _GNU_SOURCE
+#endif
+
 #include "htmx-uploaded-file.h"
+#include "htmx-request.h"
+#include "htmx-str-hash-private.h"
 #include "htmx-secret.h"
 #include "htmx-error.h"
 #include <string.h>
+
+/* RFC 2046, section 5.1.1: a boundary is 1 to 70 characters. */
+#define MAX_BOUNDARY_LEN (70)
 
 struct _HtmxUploadedFile {
 	gchar  *field_name;
@@ -232,11 +242,13 @@ extract_param(const gchar *header_value, const gchar *param_name)
 }
 
 /*
- * memmem, privately. g_strstr_len() looks length-bounded but is still a
- * string function: it stops at the first NUL byte in the haystack. A
+ * memmem(), not g_strstr_len(), which looks length-bounded but is still
+ * a string function: it stops at the first NUL byte in the haystack. A
  * multipart body carrying a PDF or any other binary file is full of NULs,
  * so searching it with a string function silently loses every part after
- * the first binary byte -- the parse "succeeds" with zero files.
+ * the first binary byte -- the parse "succeeds" with zero files.  Nor the
+ * nested loop that used to be here, whose cost was the two lengths
+ * multiplied, with the client choosing both.
  */
 static const gchar *
 find_bytes(const gchar *haystack,
@@ -244,20 +256,11 @@ find_bytes(const gchar *haystack,
            const gchar *needle,
            gsize        needle_len)
 {
-	const gchar *p;
-	const gchar *end;
-
 	if (needle_len == 0 || haystack_len < needle_len)
 		return NULL;
 
-	end = haystack + haystack_len - needle_len;
-
-	for (p = haystack; p <= end; p++) {
-		if (p[0] == needle[0] && memcmp(p, needle, needle_len) == 0)
-			return p;
-	}
-
-	return NULL;
+	return (const gchar *)memmem(haystack, haystack_len,
+	                             needle, needle_len);
 }
 
 GPtrArray *
@@ -275,6 +278,8 @@ htmx_uploaded_file_parse_multipart(const gchar  *content_type,
 	gsize body_len;
 	const gchar *pos;
 	gsize delim_len;
+	gsize boundary_len;
+	guint n_parts = 0;
 
 	g_return_val_if_fail(content_type != NULL, NULL);
 	g_return_val_if_fail(body != NULL, NULL);
@@ -283,6 +288,19 @@ htmx_uploaded_file_parse_multipart(const gchar  *content_type,
 	if (boundary == NULL) {
 		g_set_error(error, HTMX_ERROR, HTMX_ERROR_INVALID_REQUEST,
 		            "Missing boundary in Content-Type");
+		return NULL;
+	}
+
+	/*
+	 * An empty one makes every "--" in the body a delimiter, and a long
+	 * one is searched for once per part.
+	 */
+	boundary_len = strlen(boundary);
+	if (boundary_len == 0 || boundary_len > MAX_BOUNDARY_LEN) {
+		g_set_error(error, HTMX_ERROR, HTMX_ERROR_INVALID_REQUEST,
+		            "Boundary in Content-Type is not 1 to %d bytes long",
+		            MAX_BOUNDARY_LEN);
+		g_free(boundary);
 		return NULL;
 	}
 
@@ -297,7 +315,7 @@ htmx_uploaded_file_parse_multipart(const gchar  *content_type,
 	 * A multipart form's text fields are a password's other way in, so
 	 * they are wiped on the way out like the urlencoded ones.
 	 */
-	fields = g_hash_table_new_full(g_str_hash, g_str_equal,
+	fields = g_hash_table_new_full(htmx_str_hash, g_str_equal,
 	                               htmx_secret_free, htmx_secret_free);
 
 	/* Find first delimiter */
@@ -348,6 +366,19 @@ htmx_uploaded_file_parse_multipart(const gchar  *content_type,
 		                        delimiter, delim_len);
 		if (next_delim == NULL)
 			break;
+
+		/* Every part counts, including one with nothing usable in it. */
+		if (++n_parts > HTMX_REQUEST_MAX_FIELDS) {
+			g_set_error(error, HTMX_ERROR, HTMX_ERROR_INVALID_REQUEST,
+			            "More than %d parts in multipart body",
+			            HTMX_REQUEST_MAX_FIELDS);
+			g_ptr_array_unref(files);
+			g_hash_table_unref(fields);
+			g_free(boundary);
+			g_free(delimiter);
+			g_free(end_delimiter);
+			return NULL;
+		}
 
 		/* Find header/body separator (empty line), bounded to this
 		 * part -- the headers are text, but what follows them is not */

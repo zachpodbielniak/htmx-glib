@@ -6,6 +6,7 @@
  */
 
 #include "htmx-memory-cache.h"
+#include "htmx-str-hash-private.h"
 #include "htmx-cache.h"
 
 typedef struct {
@@ -148,7 +149,7 @@ htmx_memory_cache_class_init(HtmxMemoryCacheClass *klass)
 static void
 htmx_memory_cache_init(HtmxMemoryCache *self)
 {
-	self->entries = g_hash_table_new_full(g_str_hash, g_str_equal,
+	self->entries = g_hash_table_new_full(htmx_str_hash, g_str_equal,
 	                                     g_free, cache_entry_free);
 }
 
