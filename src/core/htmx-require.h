@@ -27,13 +27,17 @@ typedef gboolean (*HtmxRequireFunc)(HtmxContext *context,
 typedef struct _HtmxRequire HtmxRequire;
 
 /**
- * htmx_require_new:
+ * htmx_require_new: (skip)
  * @func: (scope notified) (closure user_data) (destroy destroy): the predicate
  * @user_data: (nullable): data for @func
  * @destroy: (nullable): frees @user_data
  * @status: the status of a refusal, e.g. 401 or 403; with @redirect_to,
  *   a redirect status, e.g. 303
  * @redirect_to: (nullable): where to send a refused request
+ *
+ * Skipped by introspection: the result is an opaque struct that is only
+ * ever the user data of a C middleware function, so a binding could do
+ * nothing with it, and g-ir-scanner refuses a bare struct return.
  *
  * Returns: (transfer full): a guard for htmx_require_middleware()
  */
