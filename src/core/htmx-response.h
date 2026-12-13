@@ -586,9 +586,10 @@ htmx_response_not_found(void);
 
 /**
  * htmx_response_error:
- * @message: error message
+ * @message: (nullable): error message, as plain text
  *
- * Creates a 500 Internal Server Error response.
+ * Creates a 500 Internal Server Error response.  @message is HTML-escaped
+ * into the page, so it cannot carry markup.
  *
  * Returns: (transfer full): a new #HtmxResponse
  */

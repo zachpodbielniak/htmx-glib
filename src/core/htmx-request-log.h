@@ -17,9 +17,13 @@ G_BEGIN_DECLS
 typedef struct _HtmxRequestLog HtmxRequestLog;
 
 /**
- * htmx_request_log_new:
+ * htmx_request_log_new: (skip)
  * @log_domain: (nullable): the g_log() domain of each line
  * @log_level: one non-fatal level, e.g. %G_LOG_LEVEL_INFO
+ *
+ * Skipped by introspection: the result is an opaque struct that is only
+ * ever the user data of a C middleware function, so a binding could do
+ * nothing with it, and g-ir-scanner refuses a bare struct return.
  *
  * Returns: (transfer full): a request log for htmx_request_log_middleware()
  */

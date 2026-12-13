@@ -369,6 +369,27 @@ symlink inside the root pointing out of it is inside as far as this
 function is concerned.  Resolving those needs the file to exist, which is
 not true of every path a caller wants to check.
 
+## One escape, for text and attributes alike
+
+`htmx_escape_html()` (`core/htmx-escape-private.h`, not installed)
+escapes `&`, `<`, `>`, `"` and `'`, and it is the only escape: element
+text, element attributes (`id`, `class`, anything from
+`htmx_element_set_attribute()`), `htmx_attribute_render()`, the template
+engine's `{{key}}` and the message of `htmx_response_error()` all go
+through it.  The result is safe as text and inside either a double- or a
+single-quoted attribute.
+
+There were four private copies, and they had drifted: an element's
+attribute escape did only `"` and `&`, so `<script>` in an agent's text
+reached a `title=` raw; `HtmxAttribute` left `'` raw, which ends a
+single-quoted value; and the 500 page put its message into the HTML with
+no escape at all.  A per-context subset is how each gap arose, so there is
+no attribute-only escape to come back to.  `tests/test-escape.c` sends one
+hostile string through every door and asserts the exact output.
+
+Attribute *names* and tag names are written as given; they come from the
+program, not from the request.
+
 ## `@error` is optional, so `*error` is not a pointer you have
 
 `(out) (optional)` on a `GError **` means `NULL` is a legal thing to pass,

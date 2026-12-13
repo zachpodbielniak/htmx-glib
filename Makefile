@@ -40,6 +40,7 @@ CORE_SOURCES = \
 	$(COREDIR)/htmx-path.c \
 	$(COREDIR)/htmx-secret.c \
 	$(COREDIR)/htmx-str-hash.c \
+	$(COREDIR)/htmx-escape.c \
 	$(COREDIR)/htmx-config.c \
 	$(COREDIR)/htmx-request.c \
 	$(COREDIR)/htmx-response.c \

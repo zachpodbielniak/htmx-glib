@@ -8,6 +8,7 @@
 #include "htmx-template-engine.h"
 #include "htmx-error.h"
 #include "htmx-path.h"
+#include "htmx-escape-private.h"
 #include <string.h>
 
 struct _HtmxTemplateEngine {
@@ -152,47 +153,6 @@ load_template(HtmxTemplateEngine *self, const gchar *name, GError **error)
 	g_set_error(error, HTMX_ERROR, HTMX_ERROR_TEMPLATE_ERROR,
 	            "Template '%s' not found in search paths", name);
 	return NULL;
-}
-
-/*
- * HTML-escape a string. Caller must free result.
- */
-static gchar *
-html_escape(const gchar *str)
-{
-	GString *escaped;
-	const gchar *p;
-
-	if (str == NULL) {
-		return g_strdup("");
-	}
-
-	escaped = g_string_sized_new(strlen(str));
-
-	for (p = str; *p != '\0'; p++) {
-		switch (*p) {
-		case '&':
-			g_string_append(escaped, "&amp;");
-			break;
-		case '<':
-			g_string_append(escaped, "&lt;");
-			break;
-		case '>':
-			g_string_append(escaped, "&gt;");
-			break;
-		case '"':
-			g_string_append(escaped, "&quot;");
-			break;
-		case '\'':
-			g_string_append(escaped, "&#39;");
-			break;
-		default:
-			g_string_append_c(escaped, *p);
-			break;
-		}
-	}
-
-	return g_string_free(escaped, FALSE);
 }
 
 /*
@@ -343,7 +303,7 @@ render_template_string(HtmxTemplateEngine *self,
 								tag);
 						if (val != NULL) {
 							g_autofree gchar *esc =
-								html_escape(
+								htmx_escape_html(
 									val);
 							g_string_append(
 								result, esc);

@@ -12,7 +12,7 @@ TESTS = test-enums test-attribute test-trigger test-swap test-headers \
         test-response-bytes test-serve-static test-template-engine \
         test-secret test-csrf test-session test-request test-method \
         test-deferred test-wipe test-route-middleware test-request-log \
-        test-require
+        test-require test-escape
 
 # Compiler flags - use the build output directory for library and generated headers
 TEST_CFLAGS = $(CFLAGS) -I.. -I../$(SRCDIR) -I../$(OUTDIR)
@@ -83,6 +83,10 @@ test-method: test-method.c
 	$(Q)$(CC) $(TEST_CFLAGS) -o $@ $< $(TEST_LDFLAGS)
 
 test-enums: test-enums.c
+	$(ECHO) "  CC      $@"
+	$(Q)$(CC) $(TEST_CFLAGS) -o $@ $< $(TEST_LDFLAGS)
+
+test-escape: test-escape.c
 	$(ECHO) "  CC      $@"
 	$(Q)$(CC) $(TEST_CFLAGS) -o $@ $< $(TEST_LDFLAGS)
 

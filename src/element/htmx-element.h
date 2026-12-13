@@ -79,7 +79,9 @@ htmx_element_get_attributes(HtmxElement *self);
  * @name: attribute name
  * @value: attribute value
  *
- * Sets an attribute on the element.
+ * Sets an attribute on the element.  @value is plain text: it is escaped
+ * when the element is rendered (& < > " and ' all become character
+ * references).  @name is written as given.
  */
 void
 htmx_element_set_attribute(
