@@ -110,6 +110,8 @@ htmx_attribute_set_value(
  * @self: an #HtmxAttribute
  *
  * Renders the attribute as an HTML attribute string (e.g., 'hx-get="/api"').
+ * The value is escaped: & < > " and ' all become character references, so
+ * it is safe in a double- or a single-quoted attribute.  The name is not.
  *
  * Returns: (transfer full): the rendered attribute string. Free with g_free().
  */

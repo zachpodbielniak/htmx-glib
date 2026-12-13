@@ -6,6 +6,7 @@
  */
 
 #include "htmx-attribute.h"
+#include "core/htmx-escape-private.h"
 #include <string.h>
 
 /*
@@ -13,45 +14,6 @@
  */
 G_DEFINE_BOXED_TYPE(HtmxAttribute, htmx_attribute,
                     htmx_attribute_copy, htmx_attribute_free)
-
-/*
- * Helper function to escape HTML attribute values.
- * Escapes quotes and ampersands for safe embedding in HTML attributes.
- */
-static gchar *
-escape_attribute_value(const gchar *value)
-{
-	GString *escaped;
-	const gchar *p;
-
-	if (value == NULL) {
-		return g_strdup("");
-	}
-
-	escaped = g_string_sized_new(strlen(value));
-
-	for (p = value; *p != '\0'; p++) {
-		switch (*p) {
-		case '"':
-			g_string_append(escaped, "&quot;");
-			break;
-		case '&':
-			g_string_append(escaped, "&amp;");
-			break;
-		case '<':
-			g_string_append(escaped, "&lt;");
-			break;
-		case '>':
-			g_string_append(escaped, "&gt;");
-			break;
-		default:
-			g_string_append_c(escaped, *p);
-			break;
-		}
-	}
-
-	return g_string_free(escaped, FALSE);
-}
 
 /*
  * Create a new attribute with name and value
@@ -146,7 +108,7 @@ htmx_attribute_render(const HtmxAttribute *self)
 
 	g_return_val_if_fail(self != NULL, NULL);
 
-	escaped_value = escape_attribute_value(self->value);
+	escaped_value = htmx_escape_html(self->value);
 
 	return g_strdup_printf("%s=\"%s\"", self->name, escaped_value);
 }

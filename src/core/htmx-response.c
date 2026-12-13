@@ -7,6 +7,7 @@
 
 #include "htmx-response.h"
 #include "htmx-response-private.h"
+#include "htmx-escape-private.h"
 
 /* One registered completion hook (see htmx_response_on_complete()) */
 typedef struct {
@@ -889,13 +890,18 @@ HtmxResponse *
 htmx_response_error(const gchar *message)
 {
 	HtmxResponse *self;
+	g_autofree gchar *escaped = NULL;
 	g_autofree gchar *content = NULL;
 
 	self = htmx_response_new();
 	htmx_response_set_status(self, 500);
 
+	/* The message is text -- often a GError's, which can quote a request
+	 * path or a field value -- so it is escaped like any other text put
+	 * into markup. */
+	escaped = htmx_escape_html(message != NULL ? message : "An error occurred");
 	content = g_strdup_printf("<h1>500 Internal Server Error</h1><p>%s</p>",
-	                          message != NULL ? message : "An error occurred");
+	                          escaped);
 	htmx_response_set_content(self, content);
 
 	return self;

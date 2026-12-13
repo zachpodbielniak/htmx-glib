@@ -6,6 +6,7 @@
  */
 
 #include "htmx-node.h"
+#include "core/htmx-escape-private.h"
 #include <string.h>
 
 typedef struct {
@@ -27,79 +28,6 @@ G_DEFINE_TYPE_WITH_CODE(HtmxNode, htmx_node, G_TYPE_OBJECT,
                                               htmx_element_interface_init))
 
 /*
- * Escape HTML text content
- */
-static gchar *
-escape_html(const gchar *text)
-{
-	GString *escaped;
-	const gchar *p;
-
-	if (text == NULL) {
-		return g_strdup("");
-	}
-
-	escaped = g_string_sized_new(strlen(text));
-
-	for (p = text; *p != '\0'; p++) {
-		switch (*p) {
-		case '&':
-			g_string_append(escaped, "&amp;");
-			break;
-		case '<':
-			g_string_append(escaped, "&lt;");
-			break;
-		case '>':
-			g_string_append(escaped, "&gt;");
-			break;
-		case '"':
-			g_string_append(escaped, "&quot;");
-			break;
-		case '\'':
-			g_string_append(escaped, "&#39;");
-			break;
-		default:
-			g_string_append_c(escaped, *p);
-			break;
-		}
-	}
-
-	return g_string_free(escaped, FALSE);
-}
-
-/*
- * Escape attribute value
- */
-static gchar *
-escape_attr(const gchar *value)
-{
-	GString *escaped;
-	const gchar *p;
-
-	if (value == NULL) {
-		return g_strdup("");
-	}
-
-	escaped = g_string_sized_new(strlen(value));
-
-	for (p = value; *p != '\0'; p++) {
-		switch (*p) {
-		case '"':
-			g_string_append(escaped, "&quot;");
-			break;
-		case '&':
-			g_string_append(escaped, "&amp;");
-			break;
-		default:
-			g_string_append_c(escaped, *p);
-			break;
-		}
-	}
-
-	return g_string_free(escaped, FALSE);
-}
-
-/*
  * Default render_opening implementation
  */
 static gchar *
@@ -116,7 +44,7 @@ htmx_node_real_render_opening(HtmxNode *self)
 
 	/* Add ID if set */
 	if (priv->id != NULL) {
-		g_autofree gchar *escaped = escape_attr(priv->id);
+		g_autofree gchar *escaped = htmx_escape_html(priv->id);
 		g_string_append_printf(result, " id=\"%s\"", escaped);
 	}
 
@@ -131,7 +59,7 @@ htmx_node_real_render_opening(HtmxNode *self)
 			g_string_append(class_str, (const gchar *)l->data);
 		}
 
-		g_autofree gchar *escaped = escape_attr(class_str->str);
+		g_autofree gchar *escaped = htmx_escape_html(class_str->str);
 		g_string_append_printf(result, " class=\"%s\"", escaped);
 		g_string_free(class_str, TRUE);
 	}
@@ -139,7 +67,7 @@ htmx_node_real_render_opening(HtmxNode *self)
 	/* Add other attributes */
 	g_hash_table_iter_init(&iter, priv->attributes);
 	while (g_hash_table_iter_next(&iter, &key, &value)) {
-		g_autofree gchar *escaped = escape_attr((const gchar *)value);
+		g_autofree gchar *escaped = htmx_escape_html((const gchar *)value);
 		g_string_append_printf(result, " %s=\"%s\"", (const gchar *)key, escaped);
 	}
 
@@ -186,7 +114,7 @@ htmx_node_real_render_content(HtmxNode *self)
 
 	/* Add text content (escaped) */
 	if (priv->text_content != NULL) {
-		g_autofree gchar *escaped = escape_html(priv->text_content);
+		g_autofree gchar *escaped = htmx_escape_html(priv->text_content);
 		g_string_append(result, escaped);
 	}
 
