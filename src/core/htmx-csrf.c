@@ -8,6 +8,7 @@
 #include "htmx-csrf.h"
 #include "htmx-secret.h"
 #include <libsoup/soup.h>
+#include <string.h>
 
 struct _HtmxCsrf {
 	GObject parent_instance;
@@ -16,6 +17,7 @@ struct _HtmxCsrf {
 	gchar       *header_name;
 	gchar       *form_field;
 	gchar       *session_key;
+	guint8       key[32];      /* derives tokens (see derived_token()) */
 };
 
 G_DEFINE_FINAL_TYPE(HtmxCsrf, htmx_csrf, G_TYPE_OBJECT)
@@ -29,6 +31,7 @@ htmx_csrf_finalize(GObject *object)
 	g_free(self->header_name);
 	g_free(self->form_field);
 	g_free(self->session_key);
+	htmx_secret_wipe(self->key, sizeof self->key);
 
 	G_OBJECT_CLASS(htmx_csrf_parent_class)->finalize(object);
 }
@@ -48,6 +51,49 @@ htmx_csrf_init(HtmxCsrf *self)
 	self->header_name = g_strdup("X-CSRF-Token");
 	self->form_field = g_strdup("_csrf");
 	self->session_key = g_strdup("_csrf_token");
+	{
+		g_autofree gchar *key_hex = htmx_secret_new_hex(sizeof self->key);
+		guint i;
+
+		for (i = 0; i < sizeof self->key; i++) {
+			self->key[i] = (guint8)((g_ascii_xdigit_value(key_hex[2 * i]) << 4) |
+			                        g_ascii_xdigit_value(key_hex[2 * i + 1]));
+		}
+		htmx_secret_wipe(key_hex, strlen(key_hex));
+	}
+}
+
+/*
+ * derived_token:
+ *
+ * A session's token when none was stored: HMAC-SHA256 of the session id
+ * under a key this protector drew at creation, in hex.
+ *
+ * Storing a random token on every safe request made every visitor -- a
+ * crawler that never returns its cookie included -- a stored session,
+ * which is how the session store grew without bound.  A derived token
+ * needs no storage: only this process can compute it, it is fixed for
+ * the session (so a second tab or an hx-get fragment does not replace
+ * it), and it dies with the process like the sessions do.
+ * htmx_csrf_generate_token() still stores a random one, which then wins:
+ * that is how a token is rotated.
+ */
+static gchar *
+derived_token(HtmxCsrf *self, const gchar *session_id)
+{
+	g_autoptr(GHmac) hmac = g_hmac_new(G_CHECKSUM_SHA256, self->key, sizeof self->key);
+	guint8 digest[32];
+	gsize len = sizeof digest;
+	GString *hex = g_string_sized_new(sizeof digest * 2 + 1);
+	guint i;
+
+	g_hmac_update(hmac, (const guchar *)session_id, (gssize)strlen(session_id));
+	g_hmac_get_digest(hmac, digest, &len);
+	for (i = 0; i < len; i++) {
+		g_string_append_printf(hex, "%02x", digest[i]);
+	}
+	htmx_secret_wipe(digest, sizeof digest);
+	return g_string_free(hex, FALSE);
 }
 
 HtmxCsrf *
@@ -123,18 +169,19 @@ htmx_csrf_generate_token(HtmxCsrf *self, const gchar *session_id)
  * changes.  Which of the two the middleware needs is the whole bug, so
  * they are two functions.
  */
-static const gchar *
+static gchar *
 csrf_ensure_token(HtmxCsrf *self, const gchar *session_id)
 {
 	const gchar *existing;
 
+	/* a rotated (stored) token, else the derived one: nothing is stored */
 	existing = htmx_session_get_value(self->session, session_id,
 	                                  self->session_key);
 	if (existing != NULL) {
-		return existing;
+		return g_strdup(existing);
 	}
 
-	return htmx_csrf_generate_token(self, session_id);
+	return derived_token(self, session_id);
 }
 
 gboolean
@@ -143,7 +190,8 @@ htmx_csrf_validate_token(
 	const gchar *session_id,
 	const gchar *token
 ){
-	const gchar *expected;
+	const gchar *stored;
+	g_autofree gchar *expected = NULL;
 
 	g_return_val_if_fail(HTMX_IS_CSRF(self), FALSE);
 
@@ -151,11 +199,10 @@ htmx_csrf_validate_token(
 		return FALSE;
 	}
 
-	expected = htmx_session_get_value(self->session, session_id,
-	                                  self->session_key);
-	if (expected == NULL) {
-		return FALSE;
-	}
+	/* a rotated token replaces the derived one */
+	stored = htmx_session_get_value(self->session, session_id,
+	                                self->session_key);
+	expected = (stored != NULL) ? g_strdup(stored) : derived_token(self, session_id);
 
 	/*
 	 * htmx_secret_equals(), which is the same constant-time comparison
@@ -240,7 +287,6 @@ htmx_csrf_middleware(
 	HtmxCsrf *self = HTMX_CSRF(user_data);
 	HtmxRequest *request;
 	const gchar *session_id;
-	const gchar *token;
 
 	request = htmx_context_get_request(context);
 
@@ -263,9 +309,8 @@ htmx_csrf_middleware(
 		 * the next submit into a 403 that no part of the exchange
 		 * looks responsible for.
 		 */
-		token = csrf_ensure_token(self, session_id);
 		htmx_context_set_data(context, "htmx_csrf_token",
-		                      g_strdup(token), g_free);
+		                      csrf_ensure_token(self, session_id), htmx_secret_free);
 		next(context, next_data);
 		return;
 	}
@@ -294,8 +339,7 @@ htmx_csrf_middleware(
 	 * broke the first, and with one slot per session there is nowhere
 	 * for the old one to live while a page still holds it.
 	 */
-	token = csrf_ensure_token(self, session_id);
 	htmx_context_set_data(context, "htmx_csrf_token",
-	                      g_strdup(token), g_free);
+	                      csrf_ensure_token(self, session_id), htmx_secret_free);
 	next(context, next_data);
 }

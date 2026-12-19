@@ -11,28 +11,240 @@
 #include <libsoup/soup.h>
 #include <string.h>
 
+/*
+ * Bounds.
+ *
+ * The store used to keep every session it ever created, and the middleware
+ * created one for every request that came without a valid cookie -- so a
+ * client that never sent its cookie back (a crawler, curl in a loop, an
+ * attacker) grew the process by a session per request, forever.  Three
+ * things bound it now:
+ *
+ *  - Ids are signed (a random half and an HMAC of it under a key this
+ *    store draws at creation), and an id that verifies is the visitor's
+ *    whether or not anything is stored for it.  So the middleware hands a
+ *    new visitor an id without storing anything; memory is spent only
+ *    when a handler writes a value (htmx_session_set_value()).
+ *  - Stored sessions expire: after idle_timeout seconds without a request
+ *    (default a day) and, if set, lifetime seconds after they were made.
+ *  - At most max_sessions are stored (default 10000); making one more
+ *    first drops expired ones, then the one used longest ago.
+ *
+ * A key that dies with the store means ids issued before a restart no
+ * longer verify; their holders get new ones, as they did before (the
+ * sessions themselves were in memory and gone anyway).
+ */
+#define ID_RANDOM_BYTES    (16)
+#define ID_MAC_BYTES       (16)
+#define ID_LENGTH          ((ID_RANDOM_BYTES + ID_MAC_BYTES) * 2)
+#define DEFAULT_IDLE       (24 * 60 * 60)
+#define DEFAULT_MAX        (10000)
+
+typedef struct {
+	gchar      *id;          /* the key in sessions */
+	GHashTable *values;      /* key -> value */
+	gint64      created;     /* monotonic, microseconds */
+	gint64      last_seen;   /* monotonic, microseconds */
+	GList       link;        /* in lru; data is this entry */
+} Entry;
+
 struct _HtmxSession {
 	GObject parent_instance;
 
-	GHashTable *sessions;     /* session_id (gchar*) -> data (GHashTable*) */
+	GHashTable *sessions;     /* session_id (gchar*, the entry's) -> Entry */
+	GQueue      lru;          /* entries, most recently used first */
+	guint8      key[32];      /* signs issued ids */
 	gchar      *cookie_name;
 	gint64      max_age;
 	gboolean    secure;
 	gboolean    http_only;
+	gint64      idle_timeout; /* seconds; 0: never */
+	gint64      lifetime;     /* seconds; 0: never */
+	guint       max_sessions; /* 0: no limit */
 };
 
 G_DEFINE_FINAL_TYPE(HtmxSession, htmx_session, G_TYPE_OBJECT)
 
 static void
-session_data_free(gpointer data)
+entry_free(gpointer data)
 {
-	g_hash_table_unref((GHashTable *)data);
+	Entry *e = (Entry *)data;
+
+	g_hash_table_unref(e->values);
+	g_free(e->id);
+	g_free(e);
 }
 
 static GHashTable *
 session_data_new(void)
 {
-	return g_hash_table_new_full(g_str_hash, g_str_equal, g_free, g_free);
+	/* values may be credentials (a CSRF token): wiped when freed */
+	return g_hash_table_new_full(g_str_hash, g_str_equal, g_free, htmx_secret_free);
+}
+
+/* drops @e from the store */
+static void
+entry_remove(HtmxSession *self, Entry *e)
+{
+	g_queue_unlink(&self->lru, &e->link);
+	g_hash_table_remove(self->sessions, e->id);
+}
+
+static gboolean
+entry_expired(HtmxSession *self, Entry *e, gint64 now)
+{
+	if (self->idle_timeout > 0 &&
+	    now - e->last_seen >= self->idle_timeout * G_USEC_PER_SEC) {
+		return TRUE;
+	}
+	if (self->lifetime > 0 &&
+	    now - e->created >= self->lifetime * G_USEC_PER_SEC) {
+		return TRUE;
+	}
+	return FALSE;
+}
+
+/*
+ * The stored session @session_id if it has not expired (an expired one is
+ * dropped here); %NULL otherwise.  @touch counts this as a use.
+ */
+static Entry *
+entry_lookup(HtmxSession *self, const gchar *session_id, gboolean touch)
+{
+	Entry *e;
+	gint64 now;
+
+	if (session_id == NULL) {
+		return NULL;
+	}
+	e = (Entry *)g_hash_table_lookup(self->sessions, session_id);
+	if (e == NULL) {
+		return NULL;
+	}
+	now = g_get_monotonic_time();
+	if (entry_expired(self, e, now)) {
+		entry_remove(self, e);
+		return NULL;
+	}
+	if (touch) {
+		e->last_seen = now;
+		g_queue_unlink(&self->lru, &e->link);
+		g_queue_push_head_link(&self->lru, &e->link);
+	}
+	return e;
+}
+
+/*
+ * Makes room for one more session: expired ones go first (the least
+ * recently used are at the tail, where idle ones collect), then, while
+ * the store is full, the one used longest ago.
+ */
+static void
+make_room(HtmxSession *self)
+{
+	gint64 now = g_get_monotonic_time();
+	GList *l;
+
+	l = (self->idle_timeout > 0 || self->lifetime > 0) ? self->lru.tail : NULL;
+	while (l != NULL) {
+		GList *prev = l->prev;
+		Entry *e = (Entry *)l->data;
+
+		if (entry_expired(self, e, now)) {
+			entry_remove(self, e);
+		} else if (self->lifetime <= 0) {
+			/*
+			 * Only idleness expires sessions and the queue is in order
+			 * of use: nothing nearer the head has been idle longer.
+			 */
+			break;
+		}
+		l = prev;
+	}
+	while (self->max_sessions > 0 &&
+	       g_hash_table_size(self->sessions) >= self->max_sessions &&
+	       self->lru.tail != NULL) {
+		entry_remove(self, (Entry *)self->lru.tail->data);
+	}
+}
+
+/* stores an empty session under @session_id (which has none) */
+static Entry *
+entry_create(HtmxSession *self, const gchar *session_id)
+{
+	Entry *e;
+
+	make_room(self);
+	e = g_new0(Entry, 1);
+	e->id = g_strdup(session_id);
+	e->values = session_data_new();
+	e->created = g_get_monotonic_time();
+	e->last_seen = e->created;
+	e->link.data = e;
+	g_hash_table_insert(self->sessions, e->id, e);
+	g_queue_push_head_link(&self->lru, &e->link);
+	return e;
+}
+
+/* the HMAC half of an id whose random half is @random_hex */
+static gchar *
+id_mac(HtmxSession *self, const gchar *random_hex)
+{
+	g_autoptr(GHmac) hmac = NULL;
+	guint8 digest[32];
+	gsize len = sizeof digest;
+	GString *hex;
+	guint i;
+
+	hmac = g_hmac_new(G_CHECKSUM_SHA256, self->key, sizeof self->key);
+	g_hmac_update(hmac, (const guchar *)random_hex, (gssize)strlen(random_hex));
+	g_hmac_get_digest(hmac, digest, &len);
+	hex = g_string_sized_new(ID_MAC_BYTES * 2 + 1);
+	for (i = 0; i < ID_MAC_BYTES; i++) {
+		g_string_append_printf(hex, "%02x", digest[i]);
+	}
+	htmx_secret_wipe(digest, sizeof digest);
+	return g_string_free(hex, FALSE);
+}
+
+/* a new signed id: random hex, then its HMAC */
+static gchar *
+id_mint(HtmxSession *self)
+{
+	/*
+	 * From the kernel, not from g_uuid_string_random().
+	 *
+	 * That call is a pure function of GLib's global GRand -- MT19937 --
+	 * and this value goes out in a Set-Cookie, so an attacker collects
+	 * the generator's output simply by asking for pages.  A few hundred
+	 * of them recover its state, and every session id it has issued and
+	 * will issue with it.
+	 */
+	g_autofree gchar *random_hex = htmx_secret_new_hex(ID_RANDOM_BYTES);
+	g_autofree gchar *mac = id_mac(self, random_hex);
+
+	return g_strconcat(random_hex, mac, NULL);
+}
+
+/* whether this store issued @session_id (the MAC compared in constant time) */
+static gboolean
+id_verifies(HtmxSession *self, const gchar *session_id)
+{
+	g_autofree gchar *random_hex = NULL;
+	g_autofree gchar *mac = NULL;
+	gsize i;
+
+	if (session_id == NULL || strlen(session_id) != ID_LENGTH) {
+		return FALSE;
+	}
+	for (i = 0; i < ID_LENGTH; i++) {
+		if (!g_ascii_isxdigit(session_id[i]) || g_ascii_isupper(session_id[i])) {
+			return FALSE;
+		}
+	}
+	random_hex = g_strndup(session_id, ID_RANDOM_BYTES * 2);
+	mac = id_mac(self, random_hex);
+	return htmx_secret_equals(mac, session_id + ID_RANDOM_BYTES * 2);
 }
 
 static void
@@ -40,7 +252,10 @@ htmx_session_finalize(GObject *object)
 {
 	HtmxSession *self = HTMX_SESSION(object);
 
+	/* the queue's links live in the entries the table frees */
+	g_queue_init(&self->lru);
 	g_hash_table_unref(self->sessions);
+	htmx_secret_wipe(self->key, sizeof self->key);
 	g_free(self->cookie_name);
 
 	G_OBJECT_CLASS(htmx_session_parent_class)->finalize(object);
@@ -57,12 +272,25 @@ htmx_session_class_init(HtmxSessionClass *klass)
 static void
 htmx_session_init(HtmxSession *self)
 {
+	g_autofree gchar *key_hex = htmx_secret_new_hex(sizeof self->key);
+	guint i;
+
+	/* the entry owns its id, which is also the table's key */
 	self->sessions = g_hash_table_new_full(g_str_hash, g_str_equal,
-	                                      g_free, session_data_free);
+	                                       NULL, entry_free);
+	g_queue_init(&self->lru);
+	for (i = 0; i < sizeof self->key; i++) {
+		self->key[i] = (guint8)((g_ascii_xdigit_value(key_hex[2 * i]) << 4) |
+		                        g_ascii_xdigit_value(key_hex[2 * i + 1]));
+	}
+	htmx_secret_wipe(key_hex, strlen(key_hex));
 	self->cookie_name = g_strdup("htmx_sid");
 	self->max_age = -1;
 	self->secure = FALSE;
 	self->http_only = TRUE;
+	self->idle_timeout = DEFAULT_IDLE;
+	self->lifetime = 0;
+	self->max_sessions = DEFAULT_MAX;
 }
 
 HtmxSession *
@@ -105,38 +333,101 @@ htmx_session_set_secure(HtmxSession *self, gboolean secure)
 	self->secure = secure;
 }
 
+void
+htmx_session_set_idle_timeout(HtmxSession *self, gint64 seconds)
+{
+	g_return_if_fail(HTMX_IS_SESSION(self));
+	g_return_if_fail(seconds >= 0);
+
+	self->idle_timeout = seconds;
+}
+
+gint64
+htmx_session_get_idle_timeout(HtmxSession *self)
+{
+	g_return_val_if_fail(HTMX_IS_SESSION(self), 0);
+
+	return self->idle_timeout;
+}
+
+void
+htmx_session_set_lifetime(HtmxSession *self, gint64 seconds)
+{
+	g_return_if_fail(HTMX_IS_SESSION(self));
+	g_return_if_fail(seconds >= 0);
+
+	self->lifetime = seconds;
+}
+
+gint64
+htmx_session_get_lifetime(HtmxSession *self)
+{
+	g_return_val_if_fail(HTMX_IS_SESSION(self), 0);
+
+	return self->lifetime;
+}
+
+void
+htmx_session_set_max_sessions(HtmxSession *self, guint max_sessions)
+{
+	g_return_if_fail(HTMX_IS_SESSION(self));
+
+	self->max_sessions = max_sessions;
+	/* lowered below what is stored: shrink now */
+	while (max_sessions > 0 && g_hash_table_size(self->sessions) > max_sessions &&
+	       self->lru.tail != NULL) {
+		entry_remove(self, (Entry *)self->lru.tail->data);
+	}
+}
+
+guint
+htmx_session_get_max_sessions(HtmxSession *self)
+{
+	g_return_val_if_fail(HTMX_IS_SESSION(self), 0);
+
+	return self->max_sessions;
+}
+
+guint
+htmx_session_get_count(HtmxSession *self)
+{
+	g_return_val_if_fail(HTMX_IS_SESSION(self), 0);
+
+	return g_hash_table_size(self->sessions);
+}
+
+gboolean
+htmx_session_id_is_valid(HtmxSession *self, const gchar *session_id)
+{
+	g_return_val_if_fail(HTMX_IS_SESSION(self), FALSE);
+
+	return id_verifies(self, session_id);
+}
+
 gchar *
 htmx_session_create(HtmxSession *self)
 {
 	gchar *session_id;
-	GHashTable *data;
 
 	g_return_val_if_fail(HTMX_IS_SESSION(self), NULL);
 
-	/*
-	 * From the kernel, not from g_uuid_string_random().
-	 *
-	 * That call is a pure function of GLib's global GRand -- MT19937 --
-	 * and this value goes out in a Set-Cookie, so an attacker collects
-	 * the generator's output simply by asking for pages.  A few hundred
-	 * of them recover its state, and every session id it has issued and
-	 * will issue with it.
-	 */
-	session_id = htmx_secret_new_hex(HTMX_SECRET_DEFAULT_BYTES);
-	data = session_data_new();
-
-	g_hash_table_insert(self->sessions, g_strdup(session_id), data);
-
+	session_id = id_mint(self);
+	entry_create(self, session_id);
 	return session_id;
 }
 
 void
 htmx_session_destroy(HtmxSession *self, const gchar *session_id)
 {
+	Entry *e;
+
 	g_return_if_fail(HTMX_IS_SESSION(self));
 	g_return_if_fail(session_id != NULL);
 
-	g_hash_table_remove(self->sessions, session_id);
+	e = (Entry *)g_hash_table_lookup(self->sessions, session_id);
+	if (e != NULL) {
+		entry_remove(self, e);
+	}
 }
 
 gboolean
@@ -144,11 +435,7 @@ htmx_session_exists(HtmxSession *self, const gchar *session_id)
 {
 	g_return_val_if_fail(HTMX_IS_SESSION(self), FALSE);
 
-	if (session_id == NULL) {
-		return FALSE;
-	}
-
-	return g_hash_table_contains(self->sessions, session_id);
+	return entry_lookup(self, session_id, FALSE) != NULL;
 }
 
 void
@@ -158,19 +445,19 @@ htmx_session_set_value(
 	const gchar *key,
 	const gchar *value
 ){
-	GHashTable *data;
+	Entry *e;
 
 	g_return_if_fail(HTMX_IS_SESSION(self));
 	g_return_if_fail(session_id != NULL);
 	g_return_if_fail(key != NULL);
 
-	data = (GHashTable *)g_hash_table_lookup(self->sessions, session_id);
-	if (data == NULL) {
-		data = session_data_new();
-		g_hash_table_insert(self->sessions, g_strdup(session_id), data);
+	/* the first value is what stores a session */
+	e = entry_lookup(self, session_id, TRUE);
+	if (e == NULL) {
+		e = entry_create(self, session_id);
 	}
 
-	g_hash_table_insert(data, g_strdup(key), g_strdup(value));
+	g_hash_table_insert(e->values, g_strdup(key), g_strdup(value));
 }
 
 const gchar *
@@ -179,18 +466,18 @@ htmx_session_get_value(
 	const gchar *session_id,
 	const gchar *key
 ){
-	GHashTable *data;
+	Entry *e;
 
 	g_return_val_if_fail(HTMX_IS_SESSION(self), NULL);
 	g_return_val_if_fail(session_id != NULL, NULL);
 	g_return_val_if_fail(key != NULL, NULL);
 
-	data = (GHashTable *)g_hash_table_lookup(self->sessions, session_id);
-	if (data == NULL) {
+	e = entry_lookup(self, session_id, FALSE);
+	if (e == NULL) {
 		return NULL;
 	}
 
-	return (const gchar *)g_hash_table_lookup(data, key);
+	return (const gchar *)g_hash_table_lookup(e->values, key);
 }
 
 void
@@ -199,15 +486,15 @@ htmx_session_remove_value(
 	const gchar *session_id,
 	const gchar *key
 ){
-	GHashTable *data;
+	Entry *e;
 
 	g_return_if_fail(HTMX_IS_SESSION(self));
 	g_return_if_fail(session_id != NULL);
 	g_return_if_fail(key != NULL);
 
-	data = (GHashTable *)g_hash_table_lookup(self->sessions, session_id);
-	if (data != NULL) {
-		g_hash_table_remove(data, key);
+	e = entry_lookup(self, session_id, FALSE);
+	if (e != NULL) {
+		g_hash_table_remove(e->values, key);
 	}
 }
 
@@ -256,13 +543,18 @@ htmx_session_middleware(
 
 	request = htmx_context_get_request(context);
 
-	/* Try to find existing session from cookie */
+	/*
+	 * The visitor's id: a stored session (counted as used), or an id this
+	 * store issued that has nothing stored yet, or else a new id.  A new
+	 * id stores nothing: the cookie carries it, and memory is spent only
+	 * if a handler writes a value.
+	 */
 	session_id = get_session_id_from_request(request, self->cookie_name);
 
-	if (session_id == NULL || !htmx_session_exists(self, session_id)) {
-		/* Create new session */
+	if (entry_lookup(self, session_id, TRUE) == NULL &&
+	    !id_verifies(self, session_id)) {
 		g_free(session_id);
-		session_id = htmx_session_create(self);
+		session_id = id_mint(self);
 		is_new = TRUE;
 	}
 

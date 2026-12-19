@@ -48,3 +48,6 @@ vgcore.*
 
 # Claude Code
 .mcp.json
+
+# Feature worktrees
+trees/
