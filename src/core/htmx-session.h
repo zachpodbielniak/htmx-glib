@@ -8,6 +8,14 @@
  * It stores per-user state across requests using cookie-based
  * session IDs.
  *
+ * Memory is bounded: ids are signed, so the middleware gives a new
+ * visitor an id without storing anything, and a session is stored only
+ * once a value is written to it.  Stored sessions expire after
+ * htmx_session_set_idle_timeout() seconds unused (a day by default) and,
+ * optionally, htmx_session_set_lifetime() seconds after they were made;
+ * at most htmx_session_set_max_sessions() are kept (10000 by default),
+ * the one used longest ago making room for a new one.
+ *
  * Use htmx_session_middleware() with htmx_server_use() to
  * automatically load/save sessions for each request. Session
  * data is available via htmx_context_get_data(ctx, "htmx_session").
@@ -78,10 +86,100 @@ void
 htmx_session_set_secure(HtmxSession *self, gboolean secure);
 
 /**
+ * htmx_session_set_idle_timeout:
+ * @self: an #HtmxSession
+ * @seconds: how long a stored session may go unused; 0 for ever
+ *
+ * Sets how long a stored session lives without a request (a day by
+ * default).  An expired session's values are gone; its id still works
+ * and starts empty.
+ */
+void
+htmx_session_set_idle_timeout(HtmxSession *self, gint64 seconds);
+
+/**
+ * htmx_session_get_idle_timeout:
+ * @self: an #HtmxSession
+ *
+ * Returns: the idle timeout in seconds; 0 means never
+ */
+gint64
+htmx_session_get_idle_timeout(HtmxSession *self);
+
+/**
+ * htmx_session_set_lifetime:
+ * @self: an #HtmxSession
+ * @seconds: how long a stored session lives at most; 0 for ever
+ *
+ * Sets an absolute limit on a stored session's life, counted from when
+ * it was stored, however busy it is (none by default).
+ */
+void
+htmx_session_set_lifetime(HtmxSession *self, gint64 seconds);
+
+/**
+ * htmx_session_get_lifetime:
+ * @self: an #HtmxSession
+ *
+ * Returns: the lifetime in seconds; 0 means no limit
+ */
+gint64
+htmx_session_get_lifetime(HtmxSession *self);
+
+/**
+ * htmx_session_set_max_sessions:
+ * @self: an #HtmxSession
+ * @max_sessions: how many sessions are stored at most; 0 for no limit
+ *
+ * Caps the store (10000 by default).  Storing one more first drops
+ * expired sessions, then the one used longest ago.  Lowering the cap
+ * below the number stored drops the least recently used at once.
+ */
+void
+htmx_session_set_max_sessions(HtmxSession *self, guint max_sessions);
+
+/**
+ * htmx_session_get_max_sessions:
+ * @self: an #HtmxSession
+ *
+ * Returns: the cap; 0 means no limit
+ */
+guint
+htmx_session_get_max_sessions(HtmxSession *self);
+
+/**
+ * htmx_session_get_count:
+ * @self: an #HtmxSession
+ *
+ * How many sessions are stored now (some may have expired and not been
+ * dropped yet).  Ids issued to visitors with nothing stored are not
+ * counted: they cost nothing.
+ *
+ * Returns: the number of stored sessions
+ */
+guint
+htmx_session_get_count(HtmxSession *self);
+
+/**
+ * htmx_session_id_is_valid:
+ * @self: an #HtmxSession
+ * @session_id: (nullable): an id, typically from a cookie
+ *
+ * Whether this store issued @session_id: its HMAC verifies under the
+ * store's key, compared in constant time.  Ids from another process (or
+ * before a restart) do not.
+ *
+ * Returns: %TRUE for an id this store issued
+ */
+gboolean
+htmx_session_id_is_valid(HtmxSession *self, const gchar *session_id);
+
+/**
  * htmx_session_create:
  * @self: an #HtmxSession
  *
- * Creates a new session and returns its ID.
+ * Creates a new session, stored at once (empty), and returns its ID.
+ * The middleware does not call this: it issues ids without storing.
  *
  * Returns: (transfer full): the new session ID
  */
@@ -103,7 +201,8 @@ htmx_session_destroy(HtmxSession *self, const gchar *session_id);
  * @self: an #HtmxSession
  * @session_id: the session ID to check
  *
- * Checks if a session exists.
+ * Checks if a session is stored (and has not expired).  An id the
+ * middleware issued with nothing written to it is not stored.
  *
  * Returns: %TRUE if the session exists
  */
@@ -117,7 +216,9 @@ htmx_session_exists(HtmxSession *self, const gchar *session_id);
  * @key: the data key
  * @value: (nullable): the data value
  *
- * Sets a value in a session. Creates the session if it doesn't exist.
+ * Sets a value in a session, storing the session if it is not stored
+ * yet (which may drop the least recently used one, see
+ * htmx_session_set_max_sessions()).
  */
 void
 htmx_session_set_value(
