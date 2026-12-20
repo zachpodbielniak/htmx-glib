@@ -132,9 +132,12 @@ htmx_node_append_html_content(
 /**
  * htmx_node_add_child:
  * @self: an #HtmxNode
- * @child: (transfer full): child node
+ * @child: (transfer none): child node
  *
- * Adds a child node. Takes ownership of @child.
+ * Adds a child node. @self takes its own reference to @child; the
+ * caller's reference is untouched and still the caller's to drop.  (This
+ * said transfer full while the code has always taken a reference, so a
+ * caller that followed the documentation leaked every child it added.)
  */
 void
 htmx_node_add_child(
