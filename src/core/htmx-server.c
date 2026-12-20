@@ -10,6 +10,7 @@
 #include "htmx-response-private.h"
 
 #include <errno.h>
+#include <string.h>
 #include <sys/socket.h>
 
 struct _HtmxServer {
@@ -122,6 +123,234 @@ wipe_request_body(
 	htmx_secret_wipe_message_body(soup_server_message_get_request_body(msg));
 }
 
+/*
+ * The request body cap (htmx_config_set_max_body_size()).
+ *
+ * libsoup reads a whole request body into memory and only then calls the
+ * handler, so the middleware -- authentication, CSRF, rate limits -- ran
+ * after the body had already cost whatever its sender chose: a single
+ * unauthenticated POST of a large enough Content-Length, or a chunked body
+ * that never ends, took the process's memory with it.  The cap is applied
+ * from the message's own signals, while it is still being read: at
+ * got-headers for a declared length, and at every got-chunk for a body
+ * whose length is not declared (or is declared falsely small).
+ *
+ * Setting a status in got-headers does not stop libsoup reading the body
+ * -- it still reads all of it and only skips the handler -- so an HTTP/1
+ * request over the cap takes the connection from libsoup, answers 413 on
+ * it directly and closes it.  Before closing, the write side is shut and
+ * what the client is still sending is read and discarded for a bounded
+ * time: closing a socket with unread data makes the kernel send a reset,
+ * and a client still writing its body would then see "connection reset"
+ * instead of the 413.  HTTP/2 cannot give its stream up that way; there
+ * the body stops being kept (accumulate off) and the 413 goes out when
+ * libsoup has finished reading.
+ */
+
+#define BODY_REFUSAL_RESPONSE                                           \
+	"HTTP/1.1 413 Payload Too Large\r\n"                            \
+	"Content-Type: text/plain\r\n"                                  \
+	"Content-Length: 17\r\n"                                        \
+	"Connection: close\r\n"                                         \
+	"\r\n"                                                          \
+	"Payload too large"
+
+/* How long, and how much, a refused client may keep sending before close. */
+#define BODY_REFUSAL_LINGER_SECONDS (2)
+#define BODY_REFUSAL_LINGER_BYTES   ((gsize)1024 * 1024)
+
+typedef struct {
+	GIOStream    *stream;
+	GCancellable *cancellable;
+	GSource      *timer;
+	gsize         discarded;
+	guint8        buffer[4096];
+} BodyRefusal;
+
+static void
+body_refusal_finish(BodyRefusal *refusal)
+{
+	if (refusal->timer != NULL) {
+		g_source_destroy(refusal->timer);
+		g_source_unref(refusal->timer);
+	}
+	g_io_stream_close(refusal->stream, NULL, NULL);
+	g_object_unref(refusal->stream);
+	g_object_unref(refusal->cancellable);
+	g_free(refusal);
+}
+
+/* The linger ran out of time: the pending read ends with CANCELLED. */
+static gboolean
+body_refusal_timed_out(gpointer user_data)
+{
+	BodyRefusal *refusal = user_data;
+
+	g_cancellable_cancel(refusal->cancellable);
+
+	return G_SOURCE_CONTINUE;
+}
+
+static void
+body_refusal_discarded(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	BodyRefusal *refusal = user_data;
+	gssize got;
+
+	got = g_input_stream_read_finish(G_INPUT_STREAM(source), result, NULL);
+	if (got <= 0) {
+		/* End of stream, an error, or the timer's cancel. */
+		body_refusal_finish(refusal);
+		return;
+	}
+
+	refusal->discarded += (gsize)got;
+	if (refusal->discarded >= BODY_REFUSAL_LINGER_BYTES) {
+		body_refusal_finish(refusal);
+		return;
+	}
+
+	g_input_stream_read_async(g_io_stream_get_input_stream(refusal->stream),
+	                          refusal->buffer, sizeof refusal->buffer,
+	                          G_PRIORITY_DEFAULT, refusal->cancellable,
+	                          body_refusal_discarded, refusal);
+}
+
+static void
+body_refusal_written(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	BodyRefusal *refusal = user_data;
+	GSocket *socket;
+
+	if (!g_output_stream_write_all_finish(G_OUTPUT_STREAM(source), result,
+	                                      NULL, NULL)) {
+		body_refusal_finish(refusal);
+		return;
+	}
+
+	/* The answer is out; say so with a FIN, then drain what is in flight. */
+	socket = g_object_get_data(G_OBJECT(refusal->stream), "GSocket");
+	if (socket != NULL) {
+		g_socket_shutdown(socket, FALSE, TRUE, NULL);
+	}
+
+	refusal->timer = g_timeout_source_new_seconds(BODY_REFUSAL_LINGER_SECONDS);
+	g_source_set_callback(refusal->timer, body_refusal_timed_out, refusal, NULL);
+	g_source_attach(refusal->timer, g_main_context_get_thread_default());
+
+	g_input_stream_read_async(g_io_stream_get_input_stream(refusal->stream),
+	                          refusal->buffer, sizeof refusal->buffer,
+	                          G_PRIORITY_DEFAULT, refusal->cancellable,
+	                          body_refusal_discarded, refusal);
+}
+
+/*
+ * Refuse @msg for its body's size.  Called from the message's got-headers
+ * or got-chunk signal, on libsoup's own stack: stealing the connection
+ * there is what libsoup's WebSocket upgrade does from wrote-informational,
+ * and io_read() touches nothing of the message's I/O after either signal
+ * returns.
+ */
+static void
+refuse_body(SoupServerMessage *msg)
+{
+	SoupMessageBody *body;
+	GIOStream *stream;
+	BodyRefusal *refusal;
+
+	body = soup_server_message_get_request_body(msg);
+
+	/* What was read is a request nobody will handle; it may hold a secret. */
+	soup_message_body_set_accumulate(body, FALSE);
+	htmx_secret_wipe_message_body(body);
+
+	if (soup_server_message_get_http_version(msg) >= SOUP_HTTP_2_0) {
+		soup_server_message_set_status(msg, 413, NULL);
+		return;
+	}
+
+	stream = soup_server_message_steal_connection(msg);
+	if (stream == NULL) {
+		soup_server_message_set_status(msg, 413, NULL);
+		return;
+	}
+
+	refusal = g_new0(BodyRefusal, 1);
+	refusal->stream = stream;
+	refusal->cancellable = g_cancellable_new();
+
+	g_output_stream_write_all_async(g_io_stream_get_output_stream(stream),
+	                                BODY_REFUSAL_RESPONSE,
+	                                strlen(BODY_REFUSAL_RESPONSE),
+	                                G_PRIORITY_DEFAULT, refusal->cancellable,
+	                                body_refusal_written, refusal);
+}
+
+static void
+check_body_declared(
+	SoupServerMessage *msg,
+	gpointer           user_data
+){
+	HtmxServer *self = HTMX_SERVER(user_data);
+	SoupMessageHeaders *headers;
+	guint64 cap;
+
+	cap = htmx_config_get_max_body_size(self->config);
+	if (cap == 0 || soup_server_message_get_status(msg) != 0) {
+		return;
+	}
+
+	headers = soup_server_message_get_request_headers(msg);
+	if (soup_message_headers_get_encoding(headers) == SOUP_ENCODING_CONTENT_LENGTH &&
+	    (guint64)soup_message_headers_get_content_length(headers) > cap) {
+		refuse_body(msg);
+	}
+}
+
+static void
+check_body_so_far(
+	SoupServerMessage *msg,
+	GBytes            *chunk,
+	gpointer           user_data
+){
+	HtmxServer *self = HTMX_SERVER(user_data);
+	SoupMessageBody *body;
+	guint64 cap;
+
+	(void)chunk;
+
+	cap = htmx_config_get_max_body_size(self->config);
+	if (cap == 0 || soup_server_message_get_status(msg) != 0) {
+		return;
+	}
+
+	body = soup_server_message_get_request_body(msg);
+	if (body != NULL && body->length > 0 && (guint64)body->length > cap) {
+		refuse_body(msg);
+	}
+}
+
+/* Every message, before its headers are parsed: arm the body cap. */
+static void
+arm_body_cap(
+	SoupServer        *server,
+	SoupServerMessage *msg,
+	gpointer           user_data
+){
+	(void)server;
+
+	g_signal_connect_object(msg, "got-headers",
+	                        G_CALLBACK(check_body_declared), user_data, 0);
+	g_signal_connect_object(msg, "got-chunk",
+	                        G_CALLBACK(check_body_so_far), user_data, 0);
+}
+
 static void
 htmx_server_finalize(GObject *object)
 {
@@ -169,6 +398,8 @@ htmx_server_new(void)
 	                 G_CALLBACK(wipe_request_body), NULL);
 	g_signal_connect(self->soup_server, "request-aborted",
 	                 G_CALLBACK(wipe_request_body), NULL);
+	g_signal_connect(self->soup_server, "request-started",
+	                 G_CALLBACK(arm_body_cap), self);
 
 	return self;
 }

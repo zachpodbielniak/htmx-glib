@@ -449,6 +449,27 @@ connect.  So its cost has to be bounded by the size of what was sent.
   `HTMX_REQUEST_MAX_FIELDS` parts, both as `HTMX_ERROR_INVALID_REQUEST`.
   It searches with `memmem()`: the body is binary, and a nested loop costs
   the two lengths multiplied.
+- **The body itself is capped while it arrives**
+  (`htmx_config_set_max_body_size()`, default
+  `HTMX_CONFIG_DEFAULT_MAX_BODY_SIZE`, 64 MiB; 0 turns it off).  libsoup
+  reads a whole body into memory and only then calls the handler, so every
+  middleware -- authentication included -- used to run after an
+  unauthenticated client had made the server hold whatever it sent
+  (VENTURE #823).  `HtmxServer` connects to each message's `got-headers`
+  (a declared `Content-Length` over the cap) and `got-chunk` (a body,
+  chunked or falsely declared, that grows past it).  Setting a status in
+  `got-headers` is **not** enough: libsoup still reads the entire body and
+  only skips the handler.  So an HTTP/1 request over the cap has its
+  connection stolen, gets a fixed `413 Payload Too Large` with
+  `Connection: close`, has its write side shut, and what the client is
+  still sending is read and discarded for at most two seconds or 1 MiB
+  before the close -- closing with unread data sends a reset, and a client
+  still writing would see that instead of the 413.  HTTP/2 cannot give up
+  its stream; there the body stops accumulating and the 413 follows the
+  read.  Either way the bytes already read are wiped and no middleware,
+  handler, `request-finished` or request log sees the request.
+  `tests/test-body-cap.c` drives it with a raw socket: libsoup's client
+  would send the body it was given.
 
 ## One route's middleware, a log line, and a guard
 

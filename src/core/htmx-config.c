@@ -14,6 +14,7 @@ struct _HtmxConfig {
 	gchar   *host;
 	gchar   *static_dir;
 	gint     listen_backlog;
+	guint64  max_body_size;
 };
 
 G_DEFINE_FINAL_TYPE(HtmxConfig, htmx_config, G_TYPE_OBJECT)
@@ -44,6 +45,7 @@ htmx_config_init(HtmxConfig *self)
 	self->host = g_strdup("127.0.0.1");
 	self->static_dir = NULL;
 	self->listen_backlog = HTMX_CONFIG_DEFAULT_LISTEN_BACKLOG;
+	self->max_body_size = HTMX_CONFIG_DEFAULT_MAX_BODY_SIZE;
 }
 
 HtmxConfig *
@@ -125,4 +127,22 @@ htmx_config_get_listen_backlog(HtmxConfig *self)
 	g_return_val_if_fail(HTMX_IS_CONFIG(self), HTMX_CONFIG_DEFAULT_LISTEN_BACKLOG);
 
 	return self->listen_backlog;
+}
+
+void
+htmx_config_set_max_body_size(
+	HtmxConfig *self,
+	guint64     max_body_size
+){
+	g_return_if_fail(HTMX_IS_CONFIG(self));
+
+	self->max_body_size = max_body_size;
+}
+
+guint64
+htmx_config_get_max_body_size(HtmxConfig *self)
+{
+	g_return_val_if_fail(HTMX_IS_CONFIG(self), HTMX_CONFIG_DEFAULT_MAX_BODY_SIZE);
+
+	return self->max_body_size;
 }

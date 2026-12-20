@@ -129,6 +129,42 @@ htmx_config_set_listen_backlog(
 gint
 htmx_config_get_listen_backlog(HtmxConfig *self);
 
+/**
+ * HTMX_CONFIG_DEFAULT_MAX_BODY_SIZE:
+ *
+ * The largest request body a server accepts unless told otherwise: 64 MiB.
+ * libsoup reads a whole body into memory before any handler, middleware or
+ * authentication check runs, so without a cap one unauthenticated request
+ * can hold as much memory as it cares to send.
+ */
+#define HTMX_CONFIG_DEFAULT_MAX_BODY_SIZE ((guint64)64 * 1024 * 1024)
+
+/**
+ * htmx_config_set_max_body_size:
+ * @self: an #HtmxConfig
+ * @max_body_size: the largest request body accepted, in bytes; 0 for no limit
+ *
+ * Sets the largest request body the server will read.  It is enforced as
+ * the body arrives, before any middleware or handler runs: a request whose
+ * Content-Length is larger is answered 413 as soon as its headers are read,
+ * and a chunked body is answered 413 the moment it grows past the cap.
+ * Either way the connection is closed and no handler sees the request.
+ */
+void
+htmx_config_set_max_body_size(
+	HtmxConfig *self,
+	guint64     max_body_size
+);
+
+/**
+ * htmx_config_get_max_body_size:
+ * @self: an #HtmxConfig
+ *
+ * Returns: the largest request body accepted, in bytes; 0 for no limit
+ */
+guint64
+htmx_config_get_max_body_size(HtmxConfig *self);
+
 G_END_DECLS
 
 #endif /* HTMX_CONFIG_H */

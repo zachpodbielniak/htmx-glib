@@ -12,7 +12,8 @@ TESTS = test-enums test-attribute test-trigger test-swap test-headers \
         test-response-bytes test-serve-static test-template-engine \
         test-secret test-csrf test-session test-request test-method \
         test-deferred test-wipe test-route-middleware test-request-log \
-        test-require test-escape test-session-bounds
+        test-require test-escape test-session-bounds \
+        test-body-cap
 
 # Compiler flags - use the build output directory for library and generated headers
 TEST_CFLAGS = $(CFLAGS) -I.. -I../$(SRCDIR) -I../$(OUTDIR)
@@ -55,6 +56,10 @@ test-request-log: test-request-log.c
 	$(Q)$(CC) $(TEST_CFLAGS) -o $@ $< $(TEST_LDFLAGS)
 
 test-require: test-require.c
+	$(ECHO) "  CC      $@"
+	$(Q)$(CC) $(TEST_CFLAGS) -o $@ $< $(TEST_LDFLAGS)
+
+test-body-cap: test-body-cap.c
 	$(ECHO) "  CC      $@"
 	$(Q)$(CC) $(TEST_CFLAGS) -o $@ $< $(TEST_LDFLAGS)
 

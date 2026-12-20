@@ -92,6 +92,20 @@ gchar *html = htmx_fragment_render (frag);
 g_free (html);
 ```
 
+### Request body limit
+
+`HtmxServer` refuses a request body larger than
+`htmx_config_get_max_body_size()` -- 64 MiB unless set -- with
+`413 Payload Too Large` while the body is still arriving, before any
+middleware or handler runs.  Raise it for large uploads, or set 0 for no
+limit:
+
+```c
+HtmxConfig *config = htmx_config_new ();
+htmx_config_set_max_body_size (config, 256 * 1024 * 1024);
+HtmxServer *server = htmx_server_new_with_config (config);
+```
+
 ## Build Options
 
 | Option   | Default | Description                              |
