@@ -242,7 +242,8 @@ static gint cross_destroy_count = 0;
 static void
 cross_destroy_notify(gpointer data)
 {
-	(void)data;
+	/* the notify owns the data it is called for; counting is not freeing */
+	g_free(data);
 	cross_destroy_count++;
 }
 

@@ -155,9 +155,9 @@ test_document_structure(void)
 	htmx_html_set_lang(html, "en");
 
 	/* Build structure */
-	htmx_node_add_child(HTMX_NODE(head), HTMX_NODE(g_object_ref(title)));
-	htmx_node_add_child(HTMX_NODE(html), HTMX_NODE(g_object_ref(head)));
-	htmx_node_add_child(HTMX_NODE(html), HTMX_NODE(g_object_ref(body)));
+	htmx_node_add_child(HTMX_NODE(head), HTMX_NODE(title));
+	htmx_node_add_child(HTMX_NODE(html), HTMX_NODE(head));
+	htmx_node_add_child(HTMX_NODE(html), HTMX_NODE(body));
 
 	output = htmx_element_render(HTMX_ELEMENT(html));
 

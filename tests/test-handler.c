@@ -41,7 +41,8 @@ static gint destroy_count = 0;
 static void
 test_destroy_notify(gpointer data)
 {
-	(void)data;
+	/* the notify owns the data it is called for; counting is not freeing */
+	g_free(data);
 	destroy_count++;
 }
 

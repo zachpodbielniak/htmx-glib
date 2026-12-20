@@ -92,7 +92,9 @@ test_the_group_and_the_validator_agree(void)
 	g_autoptr(HtmxValidationGroup) group = htmx_validation_group_new();
 	g_autoptr(HtmxValidator) direct =
 		htmx_validator_min_length(8, message);
-	HtmxValidator *in_group = htmx_validator_min_length(8, message);
+	/* add_validator() is transfer none: the group refs its own */
+	g_autoptr(HtmxValidator) in_group =
+		htmx_validator_min_length(8, message);
 	g_autofree gchar *alone = NULL;
 	GHashTable *form_data;
 	g_autoptr(GHashTable) errors = NULL;

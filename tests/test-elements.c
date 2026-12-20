@@ -234,9 +234,9 @@ test_list_render(void)
 	g_autoptr(HtmxLi) li2 = htmx_li_new_with_text("Item 2");
 	g_autofree gchar *html = NULL;
 
-	/* Add children - note: add_child takes ownership so we ref first */
-	htmx_node_add_child(HTMX_NODE(ul), HTMX_NODE(g_object_ref(li1)));
-	htmx_node_add_child(HTMX_NODE(ul), HTMX_NODE(g_object_ref(li2)));
+	/* add_child takes its own reference; the autoptr keeps ours */
+	htmx_node_add_child(HTMX_NODE(ul), HTMX_NODE(li1));
+	htmx_node_add_child(HTMX_NODE(ul), HTMX_NODE(li2));
 
 	html = htmx_element_render(HTMX_ELEMENT(ul));
 
@@ -327,8 +327,8 @@ test_select_with_options(void)
 
 	htmx_option_set_selected(opt1, TRUE);
 
-	htmx_node_add_child(HTMX_NODE(select), HTMX_NODE(g_object_ref(opt1)));
-	htmx_node_add_child(HTMX_NODE(select), HTMX_NODE(g_object_ref(opt2)));
+	htmx_node_add_child(HTMX_NODE(select), HTMX_NODE(opt1));
+	htmx_node_add_child(HTMX_NODE(select), HTMX_NODE(opt2));
 
 	html = htmx_element_render(HTMX_ELEMENT(select));
 
@@ -526,9 +526,9 @@ test_ruby_structure(void)
 	g_autofree gchar *html = NULL;
 
 	htmx_node_set_text_content(HTMX_NODE(ruby), "");
-	htmx_node_add_child(HTMX_NODE(ruby), HTMX_NODE(g_object_ref(rp1)));
-	htmx_node_add_child(HTMX_NODE(ruby), HTMX_NODE(g_object_ref(rt)));
-	htmx_node_add_child(HTMX_NODE(ruby), HTMX_NODE(g_object_ref(rp2)));
+	htmx_node_add_child(HTMX_NODE(ruby), HTMX_NODE(rp1));
+	htmx_node_add_child(HTMX_NODE(ruby), HTMX_NODE(rt));
+	htmx_node_add_child(HTMX_NODE(ruby), HTMX_NODE(rp2));
 
 	html = htmx_element_render(HTMX_ELEMENT(ruby));
 
