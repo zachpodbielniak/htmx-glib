@@ -362,6 +362,7 @@ try_serve_static(HtmxRouter *self, const gchar *path)
 			}
 
 			if (g_file_get_contents(full_path, &content, &length, &error)) {
+				g_autoptr(GBytes) bytes = NULL;
 				HtmxResponse *response;
 				const gchar *mime_type = "application/octet-stream";
 
@@ -395,12 +396,17 @@ try_serve_static(HtmxRouter *self, const gchar *path)
 				 * names image/png, image/jpeg and
 				 * image/svg+xml.
 				 */
+				/*
+				 * set_bytes() takes its own reference, so
+				 * the one g_bytes_new_take() returned is
+				 * ours to drop: passing it inline leaked
+				 * every static file served, whole
+				 * (VENTURE #836).
+				 */
+				bytes = g_bytes_new_take(g_steal_pointer(&content),
+				                         length);
 				response = htmx_response_new();
-				htmx_response_set_bytes(
-					response,
-					g_bytes_new_take(
-						g_steal_pointer(&content),
-						length));
+				htmx_response_set_bytes(response, bytes);
 				htmx_response_set_content_type(response, mime_type);
 				return response;
 			}
