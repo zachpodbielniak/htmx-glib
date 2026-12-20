@@ -207,6 +207,64 @@ write_to_stream(HtmxSseConnection *self, const gchar *data)
 	return TRUE;
 }
 
+/*
+ * An event stream ends a line at CRLF, a lone CR or a lone LF (WHATWG HTML,
+ * "Parsing an event stream"), and a line that starts with a field name is
+ * that field.  So any of the three inside a value ends the value and lets
+ * the rest be read as a field of the sender's choosing: data that splits
+ * on "\n" alone still carried "\r" through, and an id or event name was
+ * written raw, so "1\revent: x" or "1\ndata: <script>" in an id that
+ * came from a request forged a second field or a whole event.
+ */
+
+/* Append @value as one "@prefix<line>\n" per line, in all three spellings. */
+static void
+append_lines(
+	GString     *message,
+	const gchar *prefix,
+	const gchar *value
+){
+	const gchar *start = value;
+	const gchar *p = value;
+
+	for (;;) {
+		if (*p == '\0' || *p == '\r' || *p == '\n') {
+			g_string_append(message, prefix);
+			g_string_append_len(message, start, p - start);
+			g_string_append_c(message, '\n');
+
+			if (*p == '\0') {
+				return;
+			}
+			if (p[0] == '\r' && p[1] == '\n') {
+				p++;
+			}
+			start = p + 1;
+		}
+		p++;
+	}
+}
+
+/*
+ * Append "@prefix@value\n" with every CR and LF in @value made a space.
+ * An id and an event name are single-line by definition; this keeps
+ * their text rather than dropping the event, and cannot end the line.
+ */
+static void
+append_field(
+	GString     *message,
+	const gchar *prefix,
+	const gchar *value
+){
+	const gchar *p;
+
+	g_string_append(message, prefix);
+	for (p = value; *p != '\0'; p++) {
+		g_string_append_c(message, (*p == '\r' || *p == '\n') ? ' ' : *p);
+	}
+	g_string_append_c(message, '\n');
+}
+
 /**
  * htmx_sse_connection_send_event:
  * @self: an #HtmxSseConnection
@@ -216,6 +274,11 @@ write_to_stream(HtmxSseConnection *self, const gchar *data)
  *
  * Sends an event to the connected client.
  * The event format follows the SSE specification.
+ *
+ * @data may span lines: each line, whether it ends in CRLF, CR or LF,
+ * becomes its own `data:` field, so the client reassembles it with LF
+ * between the lines.  @event and @id are single-line fields; a CR or LF
+ * in either is sent as a space, so neither can start another field.
  */
 void
 htmx_sse_connection_send_event(HtmxSseConnection *self,
@@ -231,22 +294,14 @@ htmx_sse_connection_send_event(HtmxSseConnection *self,
 	message = g_string_new("");
 
 	if (id != NULL) {
-		g_string_append_printf(message, "id: %s\n", id);
+		append_field(message, "id: ", id);
 	}
 
 	if (event != NULL) {
-		g_string_append_printf(message, "event: %s\n", event);
+		append_field(message, "event: ", event);
 	}
 
-	/* Handle multi-line data */
-	{
-		g_auto(GStrv) lines = g_strsplit(data, "\n", -1);
-		gchar **line;
-
-		for (line = lines; *line != NULL; line++) {
-			g_string_append_printf(message, "data: %s\n", *line);
-		}
-	}
+	append_lines(message, "data: ", data);
 
 	/* End of event */
 	g_string_append_c(message, '\n');
@@ -279,23 +334,29 @@ htmx_sse_connection_send_data(HtmxSseConnection *self,
  * @comment: (nullable): the comment text
  *
  * Sends a comment to keep the connection alive.
- * Comments are prefixed with ':' and ignored by the client.
+ * Comments are prefixed with ':' and ignored by the client.  A comment
+ * that spans lines is sent as one comment line per line (CRLF, CR or LF),
+ * so none of it can be read as a field.
  */
 void
 htmx_sse_connection_send_comment(HtmxSseConnection *self,
                                  const gchar       *comment)
 {
-	g_autofree gchar *message = NULL;
+	GString *message;
 
 	g_return_if_fail(HTMX_IS_SSE_CONNECTION(self));
 
+	message = g_string_new("");
 	if (comment != NULL) {
-		message = g_strdup_printf(": %s\n\n", comment);
+		append_lines(message, ": ", comment);
 	} else {
-		message = g_strdup(":\n\n");
+		g_string_append(message, ":\n");
 	}
+	g_string_append_c(message, '\n');
 
-	write_to_stream(self, message);
+	write_to_stream(self, message->str);
+
+	g_string_free(message, TRUE);
 }
 
 /**

@@ -79,6 +79,44 @@ on_stream(HtmxRequest *request, GHashTable *params, gpointer user_data)
 	return htmx_response_new_streaming();
 }
 
+/*
+ * Values that try to end their line.  An event stream ends a line at
+ * CRLF, CR or LF, so each of these, written raw, would start a field the
+ * caller never sent.
+ */
+static gboolean
+push_hostile(gpointer user_data)
+{
+	Fixture *fix = user_data;
+
+	if (!htmx_sse_connection_is_connected(fix->conn)) {
+		return G_SOURCE_REMOVE;
+	}
+
+	htmx_sse_connection_send_event(fix->conn,
+	                               "tick\rdata: forged-by-event",
+	                               "one\rtwo\r\nthree\nfour",
+	                               "7\nevent: forged-by-id");
+	htmx_sse_connection_send_comment(fix->conn,
+	                                 "note\rdata: forged-by-comment");
+	htmx_sse_connection_close(fix->conn);
+
+	return G_SOURCE_REMOVE;
+}
+
+static HtmxResponse *
+on_inject(HtmxRequest *request, GHashTable *params, gpointer user_data)
+{
+	Fixture *fix = user_data;
+
+	(void)params;
+
+	fix->conn = htmx_sse_connection_new(htmx_request_get_message(request));
+	g_timeout_add(20, push_hostile, fix);
+
+	return htmx_response_new_streaming();
+}
+
 /* ── Fixture ─────────────────────────────────────────────────────── */
 
 static void
@@ -98,6 +136,8 @@ fixture_set_up(Fixture *fix, gconstpointer user_data)
 
 	htmx_router_get(htmx_server_get_router(fix->server), "/stream",
 	                on_stream, fix);
+	htmx_router_get(htmx_server_get_router(fix->server), "/inject",
+	                on_inject, fix);
 
 	/* Port 0: the kernel picks one, so a machine already running
 	 * something on a fixed port does not fail the suite. */
@@ -215,6 +255,63 @@ test_close_is_reported_once(Fixture *fix, gconstpointer user_data)
 	 */
 	g_assert_cmpuint(fix->closed_count, ==, 1);
 	g_assert_false(htmx_sse_connection_is_connected(fix->conn));
+}
+
+static gboolean
+stream_watchdog(gpointer user_data)
+{
+	Fixture *fix = user_data;
+
+	g_main_loop_quit(fix->loop);
+	return G_SOURCE_REMOVE;
+}
+
+/*
+ * Split the stream the way a browser does: a line ends at CRLF, CR or LF.
+ * Then every field the client would see is listed, in order.  Before the
+ * fix the id's LF made "event: forged-by-id" a field, the event name's
+ * CR made "data: forged-by-event" one, the comment's CR made
+ * "data: forged-by-comment" one, and "one\rtwo" arrived as a data line
+ * followed by a line "two" -- which a browser ignores, losing it.
+ */
+static void
+test_a_value_cannot_end_its_line(Fixture *fix, gconstpointer user_data)
+{
+	g_autoptr(SoupSession) session = soup_session_new();
+	g_autofree gchar *url = NULL;
+	g_autoptr(GRegex) eol = NULL;
+	g_auto(GStrv) lines = NULL;
+	g_autoptr(GString) fields = g_string_new(NULL);
+	SoupMessage *message;
+	guint watchdog;
+	guint i;
+
+	(void)user_data;
+
+	url = g_strdup_printf("http://127.0.0.1:%u/inject", fix->port);
+	message = soup_message_new("GET", url);
+
+	soup_session_send_and_read_async(session, message, G_PRIORITY_DEFAULT,
+	                                 NULL, on_body_read, fix);
+	watchdog = g_timeout_add_seconds(10, stream_watchdog, fix);
+	g_main_loop_run(fix->loop);
+	g_source_remove(watchdog);
+	g_object_unref(message);
+
+	eol = g_regex_new("\r\n|\r|\n", 0, 0, NULL);
+	lines = g_regex_split(eol, fix->received->str, 0);
+	for (i = 0; lines[i] != NULL; i++) {
+		g_string_append(fields, lines[i]);
+		g_string_append_c(fields, '|');
+	}
+
+	g_assert_cmpstr(fields->str, ==,
+	                "id: 7 event: forged-by-id|"
+	                "event: tick data: forged-by-event|"
+	                "data: one|data: two|data: three|data: four|"
+	                "|"
+	                ": note|: data: forged-by-comment|"
+	                "||");
 }
 
 /* ── Listening ───────────────────────────────────────────────────── */
@@ -389,6 +486,9 @@ main(int argc, char *argv[])
 	g_test_add("/streaming/close-is-reported-once",
 	           Fixture, NULL, fixture_set_up,
 	           test_close_is_reported_once, fixture_tear_down);
+	g_test_add("/streaming/a-value-cannot-end-its-line",
+	           Fixture, NULL, fixture_set_up,
+	           test_a_value_cannot_end_its_line, fixture_tear_down);
 	g_test_add_func("/streaming/two-addresses-are-both-bound",
 	                test_two_addresses_are_both_bound);
 	g_test_add_func("/streaming/start-after-listen-on-adds-nothing",

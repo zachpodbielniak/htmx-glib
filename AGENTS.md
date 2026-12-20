@@ -185,6 +185,18 @@ that signal is the only thing that will ever tell you.  It fires exactly
 once, whichever of the three routes gets there first: the peer hanging
 up, soup finishing the message, or your own `htmx_sse_connection_close()`.
 
+**A value cannot end its line.**  An event stream ends a line at CRLF, a
+lone CR or a lone LF, and a line starting with a field name *is* that
+field, so a raw CR or LF inside a value lets the rest of it forge a field
+or a whole event (VENTURE #834).  `htmx_sse_connection_send_event()` sends
+each line of `data` -- split on all three -- as its own `data:` field, and
+the comment of `htmx_sse_connection_send_comment()` as one comment line per
+line.  `event` and `id` are single-line fields; a CR or LF in either is sent
+as a space rather than refusing the event, so the text survives and cannot
+start another field.  `tests/test-streaming.c`
+(`/streaming/a-value-cannot-end-its-line`) splits the received stream the
+way a browser does and lists every field.
+
 ## Answers that come later: deferred and threaded responses
 
 A route handler's return value is the answer, so a handler that has to
