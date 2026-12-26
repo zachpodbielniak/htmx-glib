@@ -336,6 +336,38 @@ parse_duration(const gchar *str, guint *ms_out)
 }
 
 /*
+ * Parse the value of a scroll: or show: modifier, "DIRECTION" or
+ * "SELECTOR:DIRECTION".  A selector may hold colons of its own
+ * ("#log:first-child:top"), so the last one is what separates the two, as
+ * in htmx.  FALSE if the direction is neither top nor bottom or the
+ * selector is empty; otherwise *target_out is the selector or NULL.
+ */
+static gboolean
+parse_scroll(
+	const gchar          *value,
+	HtmxScrollDirection  *direction_out,
+	gchar               **target_out
+){
+	const gchar *colon = strrchr(value, ':');
+	const gchar *direction = (colon != NULL) ? colon + 1 : value;
+
+	if (g_str_equal(direction, "top")) {
+		*direction_out = HTMX_SCROLL_TOP;
+	} else if (g_str_equal(direction, "bottom")) {
+		*direction_out = HTMX_SCROLL_BOTTOM;
+	} else {
+		return FALSE;
+	}
+
+	if (colon == value) {
+		return FALSE;
+	}
+	*target_out = (colon != NULL) ? g_strndup(value, (gsize)(colon - value)) : NULL;
+
+	return TRUE;
+}
+
+/*
  * Parse an HTMX swap string
  */
 HtmxSwap *
@@ -393,27 +425,25 @@ htmx_swap_parse(
 			}
 			htmx_swap_set_settle_time(self, ms);
 		} else if (g_str_has_prefix(part, "scroll:")) {
-			const gchar *value = part + 7;
-			HtmxScrollDirection direction = HTMX_SCROLL_TOP;
+			HtmxScrollDirection direction;
+			g_autofree gchar *target = NULL;
 
-			if (g_str_equal(value, "top")) {
-				direction = HTMX_SCROLL_TOP;
-			} else if (g_str_equal(value, "bottom")) {
-				direction = HTMX_SCROLL_BOTTOM;
+			if (!parse_scroll(part + 7, &direction, &target)) {
+				g_set_error(error, HTMX_ERROR, HTMX_ERROR_INVALID_SWAP,
+				            "Invalid scroll value: %s", part + 7);
+				return NULL;
 			}
-
-			htmx_swap_set_scroll(self, direction, NULL, HTMX_SCROLL_SMOOTH);
+			htmx_swap_set_scroll(self, direction, target, HTMX_SCROLL_SMOOTH);
 		} else if (g_str_has_prefix(part, "show:")) {
-			const gchar *value = part + 5;
-			HtmxScrollDirection direction = HTMX_SCROLL_TOP;
+			HtmxScrollDirection direction;
+			g_autofree gchar *target = NULL;
 
-			if (g_str_equal(value, "top")) {
-				direction = HTMX_SCROLL_TOP;
-			} else if (g_str_equal(value, "bottom")) {
-				direction = HTMX_SCROLL_BOTTOM;
+			if (!parse_scroll(part + 5, &direction, &target)) {
+				g_set_error(error, HTMX_ERROR, HTMX_ERROR_INVALID_SWAP,
+				            "Invalid show value: %s", part + 5);
+				return NULL;
 			}
-
-			htmx_swap_set_show(self, direction, NULL);
+			htmx_swap_set_show(self, direction, target);
 		} else if (g_str_has_prefix(part, "focus-scroll:")) {
 			const gchar *value = part + 13;
 			htmx_swap_set_focus_scroll(self, g_str_equal(value, "true"));
