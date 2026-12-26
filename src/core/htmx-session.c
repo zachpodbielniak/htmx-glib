@@ -528,6 +528,45 @@ get_session_id_from_request(HtmxRequest *request, const gchar *cookie_name)
 	return NULL;
 }
 
+/* the Set-Cookie value that gives the visitor @session_id */
+static gchar *
+make_set_cookie(HtmxSession *self, const gchar *session_id)
+{
+	g_autoptr(HtmxCookie) cookie = NULL;
+
+	cookie = htmx_cookie_new(self->cookie_name, session_id);
+	htmx_cookie_set_max_age(cookie, self->max_age);
+	htmx_cookie_set_secure(cookie, self->secure);
+	htmx_cookie_set_http_only(cookie, self->http_only);
+
+	return htmx_cookie_to_set_cookie(cookie);
+}
+
+/*
+ * Appended, not added.  htmx_response_add_header() inserts into a hash
+ * table keyed by name, so the last writer for "Set-Cookie" wins -- and
+ * this middleware runs after the handler on the way out, so a handler
+ * that set a cookie of its own lost it here, silently, with no second
+ * header to notice missing.  Set-Cookie is the header in HTTP whose whole
+ * design is that there is more than one of it;
+ * htmx_response_append_header() is what says so, and this is the only
+ * place in the library that needs it.
+ */
+static void
+append_set_cookie(HtmxResponse *response, const gchar *cookie_str)
+{
+	htmx_response_append_header(response, "Set-Cookie", cookie_str);
+}
+
+/* the answer to a deferred response has come: the cookie goes on it */
+static void
+on_complete(HtmxResponse *deferred, HtmxResponse *response, gpointer user_data)
+{
+	(void)deferred;
+
+	append_set_cookie(response, (const gchar *)user_data);
+}
+
 void
 htmx_session_middleware(
 	HtmxContext        *context,
@@ -567,35 +606,21 @@ htmx_session_middleware(
 	/* Continue pipeline */
 	next(context, next_data);
 
-	/* After handler: set session cookie on response if new session */
-	if (is_new) {
-		response = htmx_context_get_response(context);
-		if (response != NULL) {
-			g_autoptr(HtmxCookie) cookie = NULL;
-			g_autofree gchar *cookie_str = NULL;
+	/*
+	 * After handler: set the session cookie if the id is new.  A deferred
+	 * response is only a placeholder whose headers are never sent, so for
+	 * one the cookie waits and goes on the answer.
+	 */
+	response = htmx_context_get_response(context);
+	if (is_new && response != NULL) {
+		gchar *cookie_str = make_set_cookie(self, session_id);
 
-			cookie = htmx_cookie_new(self->cookie_name, session_id);
-			htmx_cookie_set_max_age(cookie, self->max_age);
-			htmx_cookie_set_secure(cookie, self->secure);
-			htmx_cookie_set_http_only(cookie, self->http_only);
-
-			cookie_str = htmx_cookie_to_set_cookie(cookie);
-
-			/*
-			 * Appended, not added.  htmx_response_add_header()
-			 * inserts into a hash table keyed by name, so the
-			 * last writer for "Set-Cookie" wins -- and this
-			 * middleware runs after the handler on the way out,
-			 * so a handler that set a cookie of its own lost it
-			 * here, silently, with no second header to notice
-			 * missing.  Set-Cookie is the header in HTTP whose
-			 * whole design is that there is more than one of it;
-			 * htmx_response_append_header() is what says so, and
-			 * this is the only place in the library that needs
-			 * it.
-			 */
-			htmx_response_append_header(response, "Set-Cookie",
-			                            cookie_str);
+		if (htmx_response_is_deferred(response)) {
+			htmx_response_on_complete(response, on_complete,
+			                          cookie_str, g_free);
+		} else {
+			append_set_cookie(response, cookie_str);
+			g_free(cookie_str);
 		}
 	}
 }

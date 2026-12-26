@@ -214,7 +214,9 @@ htmx_swap_render(const HtmxSwap *self);
  * @str: a swap string to parse
  * @error: (nullable): return location for an error
  *
- * Parses an HTMX swap string into an #HtmxSwap.
+ * Parses an HTMX swap string into an #HtmxSwap.  The value of `scroll:` and
+ * `show:` is `DIRECTION` or `SELECTOR:DIRECTION`, split at the last colon;
+ * a direction other than `top` and `bottom` is an error.
  *
  * Returns: (transfer full) (nullable): a new #HtmxSwap, or %NULL on error.
  *          Free with htmx_swap_free().

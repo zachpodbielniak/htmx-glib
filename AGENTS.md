@@ -234,6 +234,8 @@ Traps, each pinned by `tests/test-deferred.c`:
   order, which for middleware is innermost first -- the order its
   post-`next()` code would have run in.  A hook registered on a
   placeholder already completed inside its handler runs at once.
+  The library's own (session cookie, metrics, compression, request log)
+  all do; `tests/test-deferred-middleware.c` holds them to it.
 - **A placeholder finalized without an answer answers 500 and warns.**
   Keep a reference until you complete it.
 - **A vanished client is not noticed early.**  libsoup stops watching a
@@ -242,6 +244,16 @@ Traps, each pinned by `tests/test-deferred.c`:
   stop, never a promise.  Completing an abandoned placeholder is safe.
 - **Complete on the loop's thread.**  The message belongs to it.  The
   threaded form does this for you.
+
+## Counters keyed by what a client sends
+
+`HtmxMetrics` counts requests per path, and the path is the client's
+choice: unbounded, a loop over made-up paths grew the process for as long
+as it ran.  `HTMX_METRICS_MAX_PATHS` paths are kept, a new one replacing
+the one asked for least, so a flood pushes out its own entries and not
+those of pages in real use; a path over `HTMX_METRICS_MAX_PATH_LENGTH`
+bytes is only in the totals.  Any other table keyed by request data needs
+a bound too (`HtmxSession` has its own).
 
 ## The listen backlog
 
