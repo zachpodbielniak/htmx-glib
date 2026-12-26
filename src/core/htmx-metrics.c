@@ -9,6 +9,7 @@
 #include "htmx-str-hash-private.h"
 #include "htmx-request.h"
 #include "htmx-response.h"
+#include <string.h>
 
 enum {
 	SIGNAL_REQUEST_COMPLETED,
@@ -22,7 +23,7 @@ struct _HtmxMetrics {
 	guint64     total_requests;
 	guint64     total_latency_us;
 	GHashTable *status_counts;  /* GUINT_TO_POINTER(status) -> GUINT_TO_POINTER(count) */
-	GHashTable *path_counts;    /* gchar* -> GUINT_TO_POINTER(count) */
+	GHashTable *path_counts;    /* gchar* -> GSIZE_TO_POINTER(count); bounded */
 	GMutex      lock;
 };
 
@@ -150,6 +151,20 @@ htmx_metrics_get_path_count(HtmxMetrics *self,
 	return val;
 }
 
+guint
+htmx_metrics_get_n_paths(HtmxMetrics *self)
+{
+	guint val;
+
+	g_return_val_if_fail(HTMX_IS_METRICS(self), 0);
+
+	g_mutex_lock(&self->lock);
+	val = g_hash_table_size(self->path_counts);
+	g_mutex_unlock(&self->lock);
+
+	return val;
+}
+
 void
 htmx_metrics_reset(HtmxMetrics *self)
 {
@@ -163,36 +178,77 @@ htmx_metrics_reset(HtmxMetrics *self)
 	g_mutex_unlock(&self->lock);
 }
 
-void
-htmx_metrics_middleware(HtmxContext        *context,
-                         HtmxMiddlewareNext  next,
-                         gpointer            next_data,
-                         gpointer            user_data)
+/*
+ * Counts one request to @path; called with the lock held.
+ *
+ * The path is the client's choice, so the table is bounded in both
+ * directions: a path longer than HTMX_METRICS_MAX_PATH_LENGTH is not
+ * counted by itself, and once HTMX_METRICS_MAX_PATHS are known a new one
+ * replaces the path asked for least.  A flood of made-up paths then
+ * pushes out its own entries (each asked for once), not those of the
+ * pages that are really used.
+ */
+static void
+count_path(HtmxMetrics *self, const gchar *path)
 {
-	HtmxMetrics *self = HTMX_METRICS(user_data);
-	HtmxRequest *request;
-	HtmxResponse *response;
-	gint64 start_time;
-	gint64 end_time;
+	gsize count;
+
+	if (path == NULL || strlen(path) > HTMX_METRICS_MAX_PATH_LENGTH) {
+		return;
+	}
+
+	count = GPOINTER_TO_SIZE(g_hash_table_lookup(self->path_counts, path));
+	if (count == 0 &&
+	    g_hash_table_size(self->path_counts) >= HTMX_METRICS_MAX_PATHS) {
+		GHashTableIter iter;
+		gpointer key;
+		gpointer value;
+		const gchar *least = NULL;
+		gsize least_count = G_MAXSIZE;
+
+		/* no count is lower than one, so the first of those will do */
+		g_hash_table_iter_init(&iter, self->path_counts);
+		while (least_count > 1 && g_hash_table_iter_next(&iter, &key, &value)) {
+			if (GPOINTER_TO_SIZE(value) < least_count) {
+				least = (const gchar *)key;
+				least_count = GPOINTER_TO_SIZE(value);
+			}
+		}
+		if (least != NULL) {
+			g_hash_table_remove(self->path_counts, least);
+		}
+	}
+	g_hash_table_insert(self->path_counts, g_strdup(path),
+	                    GSIZE_TO_POINTER(count + 1));
+}
+
+/* One request on its way: what is recorded when its answer is known. */
+typedef struct {
+	HtmxMetrics *metrics;
+	gchar       *path;
+	const gchar *method;   /* static */
+	gint64       start;
+} Pending;
+
+static void
+pending_free(gpointer data)
+{
+	Pending *pending = (Pending *)data;
+
+	g_object_unref(pending->metrics);
+	g_free(pending->path);
+	g_free(pending);
+}
+
+/* Counts @pending, answered now with @status_code, and tells listeners. */
+static void
+record(Pending *pending, guint status_code)
+{
+	HtmxMetrics *self = pending->metrics;
 	guint64 latency_us;
-	const gchar *path;
-	const gchar *method_str;
-	guint status_code;
-	guint64 old_count;
+	gsize old_count;
 
-	start_time = g_get_monotonic_time();
-
-	/* Run the rest of the pipeline */
-	next(context, next_data);
-
-	end_time = g_get_monotonic_time();
-	latency_us = (guint64)(end_time - start_time);
-
-	request = htmx_context_get_request(context);
-	response = htmx_context_get_response(context);
-	path = htmx_request_get_path(request);
-	method_str = htmx_method_to_string(htmx_request_get_method(request));
-	status_code = (response != NULL) ? htmx_response_get_status(response) : 500;
+	latency_us = (guint64)(g_get_monotonic_time() - pending->start);
 
 	g_mutex_lock(&self->lock);
 
@@ -206,15 +262,56 @@ htmx_metrics_middleware(HtmxContext        *context,
 	                    GUINT_TO_POINTER(status_code),
 	                    GSIZE_TO_POINTER(old_count + 1));
 
-	/* Increment path count */
-	old_count = GPOINTER_TO_SIZE(g_hash_table_lookup(self->path_counts, path));
-	g_hash_table_insert(self->path_counts,
-	                    g_strdup(path),
-	                    GSIZE_TO_POINTER(old_count + 1));
+	count_path(self, pending->path);
 
 	g_mutex_unlock(&self->lock);
 
 	/* Emit signal (outside lock) */
 	g_signal_emit(self, signals[SIGNAL_REQUEST_COMPLETED], 0,
-	              path, method_str, status_code, latency_us);
+	              pending->path, pending->method, status_code, latency_us);
+}
+
+/* The answer to a deferred response has come: its status is the real one. */
+static void
+on_complete(HtmxResponse *deferred, HtmxResponse *response, gpointer user_data)
+{
+	(void)deferred;
+
+	record((Pending *)user_data, htmx_response_get_status(response));
+}
+
+void
+htmx_metrics_middleware(HtmxContext        *context,
+                         HtmxMiddlewareNext  next,
+                         gpointer            next_data,
+                         gpointer            user_data)
+{
+	HtmxRequest *request;
+	HtmxResponse *response;
+	Pending *pending;
+
+	request = htmx_context_get_request(context);
+
+	pending = g_new0(Pending, 1);
+	pending->metrics = g_object_ref(HTMX_METRICS(user_data));
+	pending->path = g_strdup(htmx_request_get_path(request));
+	pending->method = htmx_method_to_string(htmx_request_get_method(request));
+	pending->start = g_get_monotonic_time();
+
+	/* Run the rest of the pipeline */
+	next(context, next_data);
+
+	/*
+	 * A placeholder's status and the time until it was returned are not
+	 * the answer's: count the request when the answer comes.
+	 */
+	response = htmx_context_get_response(context);
+	if (response != NULL && htmx_response_is_deferred(response)) {
+		htmx_response_on_complete(response, on_complete, pending, pending_free);
+		return;
+	}
+
+	/* no response at all is what the server answers with a 404 */
+	record(pending, (response != NULL) ? htmx_response_get_status(response) : 404);
+	pending_free(pending);
 }

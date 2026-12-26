@@ -177,44 +177,27 @@ compress_data(const gchar *data, gsize data_len, gboolean use_gzip)
 	}
 }
 
-void
-htmx_compression_middleware(HtmxContext        *context,
-                             HtmxMiddlewareNext  next,
-                             gpointer            next_data,
-                             gpointer            user_data)
+/* What a deferred answer needs once it comes. */
+typedef struct {
+	gsize    min_size;
+	gboolean use_gzip;
+} DeferredCompression;
+
+/* Compresses @response's content in place where that makes it smaller. */
+static void
+compress_response(HtmxResponse *response, gsize min_size, gboolean use_gzip)
 {
-	HtmxCompression *self = HTMX_COMPRESSION(user_data);
-	HtmxRequest *request;
-	HtmxResponse *response;
 	const gchar *content;
 	gsize content_len;
-	gboolean use_gzip;
 	GBytes *compressed;
 	gsize compressed_len;
-
-	/* Run the rest of the pipeline first */
-	next(context, next_data);
-
-	response = htmx_context_get_response(context);
-	if (response == NULL)
-		return;
 
 	content = htmx_response_get_content(response);
 	if (content == NULL)
 		return;
 
 	content_len = strlen(content);
-	if (content_len < self->min_size)
-		return;
-
-	request = htmx_context_get_request(context);
-
-	/* Check what the client accepts */
-	if (accepts_encoding(request, "gzip"))
-		use_gzip = TRUE;
-	else if (accepts_encoding(request, "deflate"))
-		use_gzip = FALSE;
-	else
+	if (content_len < min_size)
 		return;
 
 	compressed = compress_data(content, content_len, use_gzip);
@@ -262,4 +245,56 @@ htmx_compression_middleware(HtmxContext        *context,
 	htmx_response_add_header(response, "Vary", "Accept-Encoding");
 
 	g_bytes_unref(compressed);
+}
+
+/* The answer to a deferred response has come: it is what is compressed. */
+static void
+on_complete(HtmxResponse *deferred, HtmxResponse *response, gpointer user_data)
+{
+	DeferredCompression *how = (DeferredCompression *)user_data;
+
+	(void)deferred;
+
+	compress_response(response, how->min_size, how->use_gzip);
+}
+
+void
+htmx_compression_middleware(HtmxContext        *context,
+                             HtmxMiddlewareNext  next,
+                             gpointer            next_data,
+                             gpointer            user_data)
+{
+	HtmxCompression *self = HTMX_COMPRESSION(user_data);
+	HtmxRequest *request;
+	HtmxResponse *response;
+	gboolean use_gzip;
+
+	/* Run the rest of the pipeline first */
+	next(context, next_data);
+
+	response = htmx_context_get_response(context);
+	if (response == NULL)
+		return;
+
+	request = htmx_context_get_request(context);
+
+	/* Check what the client accepts */
+	if (accepts_encoding(request, "gzip"))
+		use_gzip = TRUE;
+	else if (accepts_encoding(request, "deflate"))
+		use_gzip = FALSE;
+	else
+		return;
+
+	/* A placeholder has no body yet: the answer is compressed when it comes. */
+	if (htmx_response_is_deferred(response)) {
+		DeferredCompression *how = g_new0(DeferredCompression, 1);
+
+		how->min_size = self->min_size;
+		how->use_gzip = use_gzip;
+		htmx_response_on_complete(response, on_complete, how, g_free);
+		return;
+	}
+
+	compress_response(response, self->min_size, use_gzip);
 }
